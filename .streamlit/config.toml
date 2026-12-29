@@ -1,0 +1,10 @@
+[theme]
+primaryColor = "#0071E3"
+baseRadius = "0.75rem"
+showWidgetBorder = false
+
+[client]
+toolbarMode = "minimal"
+
+[browser]
+gatherUsageStats = false

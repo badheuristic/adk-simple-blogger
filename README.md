@@ -30,6 +30,18 @@ The curated phrase list is intentionally visible and should be adjusted with
 tests as false positives or additional patterns are identified. These checks
 flag known patterns; they do not determine whether text was written by AI.
 
+## Streamlit UI
+
+A chat UI with a per-turn trace (instructions, prompt, each model response with
+timing and tokens, and every tool call with its arguments and result):
+
+```sh
+uv run streamlit run app.py
+```
+
+It uses the Pydantic AI backend in `backend.py` and reads `MODEL` and
+`GOOGLE_API_KEY` from `.env`. Set `MODEL=test` to run it without API calls.
+
 ## Validation
 
 Run the tests (style gate rules and writer routing, no LLM calls) with:
