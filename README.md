@@ -1,0 +1,39 @@
+# Blogger agent
+
+This Google ADK app creates an outline and a technical blog article. The root
+agent calls a planner tool followed by a writer tool.
+
+## Workflow
+
+- The planner creates an outline. An outline checker verifies the title,
+  introduction, 4-6 sections with 2-3 bullets each, and conclusion. Failed
+  reviews return specific feedback to the planner.
+- The writer workflow drafts and humanizes the article, then runs semantic
+  review and deterministic style checks. Semantic findings route back to the
+  drafter for content gaps or to the humanizer for meaning drift. Style
+  findings go to the humanizer for targeted corrections.
+- Every changed article goes through semantic review and the style gate again.
+  The workflow allows at most three repair attempts and explicitly returns a
+  failure result if the article still does not pass.
+
+## Deterministic style checks
+
+The style gate is implemented in `style_gate.py` and always runs as plain
+Python inside the writer workflow. It rejects emoji, em dashes, Markdown
+horizontal rules, numbered headings and numbered prose paragraphs, list items
+over 30 words, curated AI-ism phrases, and prose paragraphs shorter than 50
+words. Headings, lists, quotes, tables, fenced code blocks, and one-line
+lead-ins ending in ":" before code or a list are excluded from the
+paragraph-length check.
+
+The curated phrase list is intentionally visible and should be adjusted with
+tests as false positives or additional patterns are identified. These checks
+flag known patterns; they do not determine whether text was written by AI.
+
+## Validation
+
+Run the tests (style gate rules and writer routing, no LLM calls) with:
+
+```sh
+uv run pytest
+```
