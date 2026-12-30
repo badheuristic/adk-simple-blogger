@@ -7,20 +7,7 @@ from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
 from pydantic_ai.models.function import FunctionModel
 
 from planner import MAX_OUTLINE_RETRIES, Outline, make_planner, to_markdown
-
-
-def outline(**overrides) -> dict:
-    data = {
-        "title": "Retries That Do Not Melt Your Database",
-        "intro": "Retries hide transient failures until they amplify an outage.",
-        "sections": [
-            {"heading": f"Section {name}", "points": ["First point.", "Second point."]}
-            for name in ("A", "B", "C", "D")
-        ],
-        "conclusion": ["Budget retries like any other resource."],
-    }
-    data.update(overrides)
-    return data
+from tests.scripted import outline
 
 
 def test_valid_outline_passes():

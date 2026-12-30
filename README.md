@@ -54,12 +54,21 @@ The Blogger agent routes each message:
   reply, so the Blogger never retypes it.
 - A request for a full post goes to `write_post`, a fixed Python pipeline:
   the Planner (or the current outline, for "write it"), then the Writer
-  (`writer.py`). The Writer drafts the opening, each section and the
-  conclusion as separate, concurrent calls that each see the whole plan.
-  Python adds the title and headings. Each part runs through the style gate;
-  a failing part gets its findings back and is rewritten, up to 3 attempts.
-  A part that never passes keeps its attempt with the fewest findings, and
-  the reply shows a warning for it.
+  (`writer.py`), which handles the opening, each section and the conclusion
+  as separate, concurrent parts that each see the whole plan. Python adds the
+  title and headings. Each part goes through:
+  1. Draft: the Writer writes the part.
+  2. Coverage: the Checker (`checker.py`) answers a fixed checklist of the
+     part's points, quoting the sentence that covers each one. Python rejects
+     answers whose quote is not in the text. Missing points go back to the
+     Writer, up to 2 times.
+  3. Style: the style gate checks the part. Each flagged paragraph alone,
+     with its neighbours as context, goes to the Editor (`editor.py`) and is
+     replaced, up to 2 rounds. Unflagged paragraphs are never rewritten.
+  4. Recheck: if the Editor changed anything, the Checker runs again.
+
+  Anything still wrong is shown as a warning above the reply, and the trace
+  shows every draft, check and edit.
 
 The current outline carries over between turns, so "write it" or "add a
 section on X" works on the outline you just reviewed.

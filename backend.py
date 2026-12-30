@@ -5,8 +5,9 @@ to output functions that run fixed Python pipelines, and their result is the
 turn's reply unchanged:
 
 - `plan_outline`: Planner -> outline.
-- `write_post`: Planner (unless the current outline is reused) -> Writer, one
-  part at a time, each gated by the style checks -> article.
+- `write_post`: Planner (unless the current outline is reused) -> Writer,
+  one part at a time. Each part is checked for coverage by the Checker and
+  for style by the style gate; flagged paragraphs are fixed by the Editor.
 
 Each turn returns the reply plus a flat list of trace steps; a pipeline's
 steps follow the call that ran it.
@@ -26,8 +27,8 @@ from pydantic_ai.messages import ModelMessage
 
 from planner import Outline, make_planner, to_markdown
 from style_gate import check_style as _check_style
-from tracing import Step, steps_from_messages
-from writer import make_writer, write_article
+from tracing import Step, steps_from_messages, traced_run
+from writer import PIPELINE_LIMITS, make_team, write_article
 
 load_dotenv()
 
@@ -122,14 +123,12 @@ def require_topic(topic: str) -> str:
 def make_agent(model=None) -> Agent[TurnDeps, str]:
     model = model or model_name()
     planner = make_planner(model)
-    writer = make_writer(model)
+    team = make_team(model)
 
     async def run_planner(ctx: RunContext[TurnDeps], prompt: str, steps: list[Step]) -> Outline:
-        with capture_run_messages() as messages:
-            try:
-                result = await planner.run(prompt, usage=ctx.usage)
-            finally:
-                steps.extend(steps_from_messages(messages, planner.name))
+        result = await traced_run(
+            planner, prompt, steps, usage=ctx.usage, usage_limits=PIPELINE_LIMITS
+        )
         ctx.deps.outline = result.output
         return result.output
 
@@ -150,7 +149,7 @@ def make_agent(model=None) -> Agent[TurnDeps, str]:
         steps = ctx.deps.nested_steps.setdefault(ctx.tool_call_id, [])
         if outline is None:
             outline = await run_planner(ctx, planner_prompt(topic, "", None), steps)
-        article = await write_article(writer, outline, ctx.usage, steps)
+        article = await write_article(team.sharing(ctx.usage), outline, steps)
         ctx.deps.warnings.extend(article.warnings)
         return article.markdown
 
