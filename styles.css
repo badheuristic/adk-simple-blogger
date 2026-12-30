@@ -51,3 +51,7 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
 }
 [data-testid="stExpander"] summary { padding-block: 0.55rem; }
 [data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
+
+[data-testid="stChatMessage"] h1 { font-size: 1.45rem; padding-block: 0.4rem 0.2rem; }
+[data-testid="stChatMessage"] h2 { font-size: 1.15rem; padding-block: 0.9rem 0.1rem; }
+[data-testid="stChatMessage"] h3 { font-size: 1rem; padding-block: 0.6rem 0.1rem; }
