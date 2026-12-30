@@ -3,89 +3,15 @@
 Run with:  uv run streamlit run app.py
 """
 
+from pathlib import Path
+
 import streamlit as st
+import streamlit_shadcn_ui as ui
+from pydantic_ai.exceptions import UserError
 
 import backend
 
-st.set_page_config(
-    page_title="Blogger",
-    page_icon=":material/edit_note:",
-    layout="centered",
-    initial_sidebar_state="expanded",
-)
-
-st.html(
-    """
-<style>
-  @import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap");
-  /* SF on Apple devices, Inter elsewhere; icons and code keep their own fonts. */
-  .stApp :is(p, li, h1, h2, h3, h4, label, input, textarea, button p) {
-    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
-                 "Helvetica Neue", Arial, sans-serif;
-  }
-  /* Keep the toolbar (it holds the sidebar's expand button), drop its menu. */
-  #MainMenu, footer, [data-testid="stMainMenu"], [data-testid="stToolbarActions"],
-  [data-testid="stDecoration"], [data-testid="stAppDeployButton"] { display: none; }
-  header[data-testid="stHeader"] { background: transparent; }
-  .block-container { padding-top: 2.25rem; padding-bottom: 6rem; }
-  h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
-  .app-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
-  .muted { color: rgba(128, 128, 128, 0.95); font-size: 0.9rem; }
-
-  /* Trace sidebar: a tinted panel with a hairline edge, like a source list. */
-  [data-testid="stSidebar"] {
-    border-right: 1px solid rgba(128, 128, 128, 0.2);
-    box-shadow: 1px 0 12px rgba(0, 0, 0, 0.04);
-  }
-  [data-testid="stSidebarHeader"] { padding-bottom: 0; }
-  .trace-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
-
-  /* Panel toggles: rounded frame with an inset bar (wide = open, sliver = closed).
-     Drawn as SVG masks so they take the theme's text colour. */
-  [data-testid="stSidebarCollapseButton"] { display: block !important; visibility: visible !important; }
-  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
-    [data-testid="stIconMaterial"] {
-    font-size: 0; display: inline-flex; width: 1.25rem; height: 1.25rem;
-  }
-  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
-    [data-testid="stIconMaterial"]::after {
-    content: ""; display: block; width: 1.25rem; height: 1.25rem;
-    background-color: currentColor;
-    -webkit-mask: var(--panel-icon) center / contain no-repeat;
-            mask: var(--panel-icon) center / contain no-repeat;
-  }
-  [data-testid="stSidebarCollapseButton"] { --panel-icon: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='4.5' height='9' rx='1.5' fill='black'/%3E%3C/svg%3E\"); }
-  [data-testid="stExpandSidebarButton"] { --panel-icon: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='2' height='9' rx='1' fill='black'/%3E%3C/svg%3E\"); }
-  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"]) {
-    border-radius: 8px;
-  }
-  :is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]) {
-    padding: 0.3rem; border-radius: 8px;
-  }
-  :is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]):hover {
-    background: rgba(128, 128, 128, 0.14);
-  }
-
-  /* New chat: quiet filled pill that darkens on hover. */
-  .st-key-new_chat button {
-    background: rgba(128, 128, 128, 0.12); border: none; border-radius: 999px;
-    padding: 0.3rem 0.9rem; min-height: 0; transition: background 0.15s ease;
-  }
-  .st-key-new_chat button:hover:not(:disabled) { background: rgba(128, 128, 128, 0.24); color: inherit; }
-  .st-key-new_chat button:active:not(:disabled) { background: rgba(128, 128, 128, 0.32); }
-
-  [data-testid="stExpander"] details {
-    border-radius: 12px;
-    border-color: rgba(128, 128, 128, 0.18);
-  }
-  [data-testid="stSidebar"] [data-testid="stExpander"] details {
-    background: rgba(255, 255, 255, 0.04);
-  }
-  [data-testid="stExpander"] summary { padding-block: 0.55rem; }
-  [data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
-</style>
-"""
-)
+STYLES = Path(__file__).with_name("styles.css")
 
 ICONS = {
     "instructions": ":material/description:",
@@ -95,66 +21,111 @@ ICONS = {
     "retry": ":material/replay:",
 }
 
-state = st.session_state
-state.setdefault("turns", [])  # list[backend.Turn]
-state.setdefault("history", [])  # Pydantic AI message history
-if "agent" not in state:
-    state.agent = backend.make_agent()
+COPY_ICON = (
+    '<svg class="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="13" height="13" rx="3"/>'
+    '<path d="M16 8V5.5A2.5 2.5 0 0 0 13.5 3h-8A2.5 2.5 0 0 0 3 5.5v8A2.5 2.5 0 0 0 5.5 16H8"/></svg>'
+    '<svg class="done" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>'
+)
+
+copy_button = st.components.v2.component(
+    "copy_button",
+    html=f'<button type="button" title="Copy" aria-label="Copy reply">{COPY_ICON}</button>',
+    css="""
+button {
+  display: inline-flex; align-items: center; justify-content: center;
+  width: 28px; height: 28px; padding: 0; border: none; border-radius: 8px;
+  background: transparent; color: inherit; opacity: 0.55; cursor: pointer;
+  transition: background 0.15s ease, opacity 0.15s ease;
+}
+button:hover { background: rgba(128, 128, 128, 0.16); opacity: 0.9; }
+svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round; }
+.done, button.copied .copy { display: none; }
+button.copied .done { display: block; }
+""",
+    js="""
+export default function ({ parentElement, data }) {
+  const button = parentElement.querySelector("button");
+  button.onclick = async () => {
+    await navigator.clipboard.writeText(data);
+    button.classList.add("copied");
+    button.title = "Copied";
+    setTimeout(() => {
+      button.classList.remove("copied");
+      button.title = "Copy";
+    }, 1500);
+  };
+}
+""",
+)
 
 
 def new_chat() -> None:
-    state.turns, state.history = [], []
-    state.pop("selected_turn", None)
+    st.session_state.turns = []
+    st.session_state.history = []
 
 
-# ---------------------------------------------------------------- header
+def turn_label(turns: list[backend.Turn], index: int) -> str:
+    prompt = " ".join(turns[index].prompt.split())
+    if len(prompt) > 24:
+        prompt = prompt[:24].rstrip() + "…"
+    return f"Turn {index + 1} · {prompt}"
 
-title, actions = st.columns([3, 1], vertical_alignment="center")
-title.markdown(
-    f'<p class="app-title">Blogger <span class="muted">· {backend.model_name()}</span></p>',
-    unsafe_allow_html=True,
-)
-with actions:
-    st.button("New chat", icon=":material/add:", on_click=new_chat,
-              disabled=not state.turns, key="new_chat", width="stretch")
 
-prompt = st.chat_input("Ask for a draft, or paste text to check its style")
-
-# ---------------------------------------------------------------- conversation
-
-if not state.turns and not prompt:
-    st.markdown(
-        '<p class="muted">Start a conversation below. The trace panel shows '
-        "each reply's model calls and tool calls.</p>",
+def render_header(has_turns: bool) -> None:
+    title, actions = st.columns([3, 1], vertical_alignment="center")
+    title.markdown(
+        f'<p class="app-title">Blogger <span class="muted">· {backend.model_name()}</span></p>',
         unsafe_allow_html=True,
     )
-for turn in state.turns:
-    with st.chat_message("user", avatar=":material/person:"):
-        st.markdown(turn.prompt)
+    with actions, st.container(horizontal=True, horizontal_alignment="right"):
+        ui.button(
+            "New chat",
+            key="new_chat",
+            variant="secondary",
+            size="sm",
+            disabled=not has_turns,
+            on_click=new_chat,
+        )
+
+
+def render_reply(turn: backend.Turn, index: int) -> None:
     with st.chat_message("assistant", avatar=":material/edit_note:"):
         if turn.error:
             st.error(turn.error, icon=":material/error:")
-        else:
-            st.markdown(turn.output)
-if prompt:
-    with st.chat_message("user", avatar=":material/person:"):
-        st.markdown(prompt)
-    with st.chat_message("assistant", avatar=":material/edit_note:"):
-        with st.spinner("Thinking…"):
-            turn, state.history = backend.run_turn(state.agent, prompt, state.history)
-    state.turns.append(turn)
-    state.selected_turn = len(state.turns) - 1
-    st.rerun()
+            return
+        st.markdown(turn.output)
+        copy_button(key=f"copy_{index}", data=turn.output)
 
-# ---------------------------------------------------------------- trace
+
+def render_conversation(agent, prompt: str | None) -> None:
+    turns = st.session_state.turns
+    if not turns and not prompt:
+        st.markdown(
+            '<p class="muted">Start a conversation below. The trace panel shows '
+            "each reply's model calls and tool calls.</p>",
+            unsafe_allow_html=True,
+        )
+    for index, turn in enumerate(turns):
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(turn.prompt)
+        render_reply(turn, index)
+    if prompt:
+        with st.chat_message("user", avatar=":material/person:"):
+            st.markdown(prompt)
+        with st.chat_message("assistant", avatar=":material/edit_note:"):
+            with st.spinner("Thinking…"):
+                turn, history = backend.run_turn(agent, prompt, st.session_state.history)
+        st.session_state.history = history
+        turns.append(turn)
+        st.rerun()
 
 
 def render_step(step: backend.Step, show_agent: bool) -> None:
     prefix = f"{step.agent} · " if show_agent else ""
     if step.kind == "tool":
-        label = f"{prefix}`{step.title}`"
         icon = ":material/error:" if step.failed else ICONS["tool"]
-        with st.expander(label, icon=icon):
+        with st.expander(f"{prefix}`{step.title}`", icon=icon):
             st.caption("Arguments")
             st.code(step.body or "{}", language="json")
             st.caption("Error" if step.failed else "Result")
@@ -173,36 +144,62 @@ def render_step(step: backend.Step, show_agent: bool) -> None:
             st.markdown(step.body or "_(empty)_")
 
 
+def turn_summary(turn: backend.Turn) -> str:
+    if turn.error:
+        return f"{turn.seconds:.1f} s · failed"
+    requests = f"{turn.requests} model request" + ("" if turn.requests == 1 else "s")
+    calls = f"{turn.tool_calls} tool call" + ("" if turn.tool_calls == 1 else "s")
+    tokens = f"{turn.input_tokens:,} in / {turn.output_tokens:,} out tokens"
+    return f"{turn.seconds:.1f} s · {requests} · {calls} · {tokens}"
+
+
 def render_trace() -> None:
+    turns = st.session_state.turns
     st.markdown('<p class="trace-title">Trace</p>', unsafe_allow_html=True)
-    if not state.turns:
+    if not turns:
         st.markdown('<p class="muted">Nothing to show yet.</p>', unsafe_allow_html=True)
-    else:
-        if len(state.turns) > 1:
-            st.segmented_control(
-                "Turn",
-                options=list(range(len(state.turns))),
-                format_func=lambda i: f"Turn {i + 1}",
-                key="selected_turn",
-                label_visibility="collapsed",
-                required=True,
-            )
-        turn = state.turns[state.get("selected_turn", len(state.turns) - 1)]
-        if turn.error:
-            st.caption(f"{turn.seconds:.1f} s · failed")
-        else:
-            calls = f"{turn.tool_calls} tool call" + ("" if turn.tool_calls == 1 else "s")
-            st.caption(
-                f"{turn.seconds:.1f} s · {turn.requests} model "
-                f"request{'' if turn.requests == 1 else 's'} · {calls} · "
-                f"{turn.input_tokens:,} in / {turn.output_tokens:,} out tokens"
-            )
-        show_agent = len({s.agent for s in turn.steps}) > 1
-        for step in turn.steps:
-            render_step(step, show_agent)
-        if turn.error:
-            st.error(turn.error, icon=":material/error:")
+        return
+
+    latest = len(turns) - 1
+    selected = ui.select(
+        "",
+        options=list(range(len(turns))),
+        index=latest,
+        format_func=lambda i: turn_label(turns, i),
+        key=f"turn_select_{len(turns)}",
+    )
+    turn = turns[latest if selected is None else selected]
+    st.caption(turn_summary(turn))
+    show_agent = len({s.agent for s in turn.steps}) > 1
+    for step in turn.steps:
+        render_step(step, show_agent)
+    if turn.error:
+        st.error(turn.error, icon=":material/error:")
 
 
-with st.sidebar:
-    render_trace()
+def main() -> None:
+    st.set_page_config(
+        page_title="Blogger",
+        page_icon=":material/edit_note:",
+        layout="centered",
+        initial_sidebar_state="expanded",
+    )
+    st.html(STYLES)
+    st.session_state.setdefault("turns", [])
+    st.session_state.setdefault("history", [])
+
+    if "agent" not in st.session_state:
+        try:
+            st.session_state.agent = backend.make_agent()
+        except UserError as error:
+            st.error(str(error), icon=":material/error:")
+            st.stop()
+
+    render_header(has_turns=bool(st.session_state.turns))
+    prompt = st.chat_input("Ask for a draft, or paste text to check its style")
+    render_conversation(st.session_state.agent, prompt)
+    with st.sidebar:
+        render_trace()
+
+
+main()

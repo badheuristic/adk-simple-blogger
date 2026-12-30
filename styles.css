@@ -1,0 +1,53 @@
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap");
+
+.stApp :is(p, li, h1, h2, h3, h4, label, input, textarea, button p) {
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
+               "Helvetica Neue", Arial, sans-serif;
+}
+
+#MainMenu, footer, [data-testid="stMainMenu"], [data-testid="stToolbarActions"],
+[data-testid="stDecoration"], [data-testid="stAppDeployButton"] { display: none; }
+header[data-testid="stHeader"] { background: transparent; }
+.block-container { padding-top: 2.25rem; padding-bottom: 6rem; }
+h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
+.app-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+.muted { color: rgba(128, 128, 128, 0.95); font-size: 0.9rem; }
+
+[data-testid="stSidebar"] {
+  border-right: 1px solid rgba(128, 128, 128, 0.2);
+  box-shadow: 1px 0 12px rgba(0, 0, 0, 0.04);
+}
+[data-testid="stSidebarHeader"] { padding-bottom: 0; }
+.trace-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
+
+[data-testid="stSidebarCollapseButton"] { display: block !important; visibility: visible !important; }
+[data-testid="stSidebarCollapseButton"] {
+  --panel-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='4.5' height='9' rx='1.5' fill='black'/%3E%3C/svg%3E");
+}
+[data-testid="stExpandSidebarButton"] {
+  --panel-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='2' height='9' rx='1' fill='black'/%3E%3C/svg%3E");
+}
+:is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+  [data-testid="stIconMaterial"] {
+  font-size: 0; display: inline-flex; width: 1.25rem; height: 1.25rem;
+}
+:is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+  [data-testid="stIconMaterial"]::after {
+  content: ""; display: block; width: 1.25rem; height: 1.25rem;
+  background-color: currentColor;
+  -webkit-mask: var(--panel-icon) center / contain no-repeat;
+          mask: var(--panel-icon) center / contain no-repeat;
+}
+:is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]) {
+  padding: 0.3rem; border-radius: 8px;
+}
+:is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]):hover {
+  background: rgba(128, 128, 128, 0.14);
+}
+
+[data-testid="stExpander"] details {
+  border-radius: 12px;
+  border-color: rgba(128, 128, 128, 0.18);
+}
+[data-testid="stExpander"] summary { padding-block: 0.55rem; }
+[data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
