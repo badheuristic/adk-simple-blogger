@@ -12,7 +12,7 @@ import re
 from dataclasses import dataclass
 
 MIN_PARAGRAPH_WORDS = 50
-MAX_LIST_ITEM_WORDS = 30  # longer than this is a paragraph hiding in a list
+MAX_LIST_ITEM_WORDS = 30
 
 AI_ISMS = (
     "delve",
@@ -49,9 +49,11 @@ _HR_RE = re.compile(r"^ {0,3}([-*_])( *\1){2,} *$")
 _FENCE_RE = re.compile(r"^ {0,3}(```|~~~)")
 _NOT_PROSE_RE = re.compile(r"^ {0,3}(#|>|\||[-*+] |\d+[.)] )")
 _LIST_ITEM_RE = re.compile(r"^ {0,3}([-*+]|\d+[.)]) ")
-_NUMBERED_HEADING_RE = re.compile(r"^ {0,3}#+\s+(\d+[.)]|step \d+[:.])", re.IGNORECASE)
-# "(1) ...", "Step 1: ...", "**1.** ..." at the start of a prose paragraph.
-# Plain "1. " is a Markdown ordered list and is allowed.
+_HEADING_RE = re.compile(r"^ {0,3}#+\s+(.*)$")
+_MARKED_NUMBER_RE = re.compile(
+    r"^(\d+[.):]|\(\d+\)|step \d+[:.]?|part \d+[:.]?|[ivx]+[.)])(\s|$)", re.IGNORECASE
+)
+_BARE_NUMBER_RE = re.compile(r"^\d+\s+\S")
 _NUMBERED_PROSE_RE = re.compile(
     r"^(\(\d+\)|step \d+[:.]|\*\*\d+[.)]\*\*)\s", re.IGNORECASE
 )
@@ -59,9 +61,24 @@ _NUMBERED_PROSE_RE = re.compile(
 
 @dataclass(frozen=True)
 class StyleFinding:
+    """`line` is the 1-based line where the offending block starts."""
+
     rule: str
-    line: int  # 1-based line where the block starts
+    line: int
     excerpt: str
+
+
+def numbered_headings(headings: list[str]) -> list[str]:
+    """Headings that number themselves.
+
+    "1. Intro", "3) Errors" and "Step 2: Act" always count. A bare leading
+    number ("1 Intro") counts only when two or more headings use one, so a
+    single "10 Mistakes to Avoid" is allowed.
+    """
+    marked = {h for h in headings if _MARKED_NUMBER_RE.match(h)}
+    bare = {h for h in headings if _BARE_NUMBER_RE.match(h)} - marked
+    flagged = marked | (bare if len(bare) >= 2 else set())
+    return [h for h in headings if h in flagged]
 
 
 def _blocks(text: str) -> list[tuple[int, list[str]]]:
@@ -109,8 +126,15 @@ def _excerpt(text: str, limit: int = 60) -> str:
 
 
 def check_style(text: str) -> list[StyleFinding]:
-    """Return every style violation in `text`. Empty list means pass."""
+    """Return every style violation in `text`. Empty list means pass.
+
+    Plain "1. " starts a Markdown ordered list and is allowed; "(1)",
+    "Step 1:" and "**1.**" at the start of a prose paragraph are not. A
+    one-line lead-in ending in ":" right before code or a list is not a
+    paragraph, so it is exempt from the length rule.
+    """
     findings = []
+    headings: list[tuple[int, str, str]] = []
     blocks = _blocks(text)
     for index, (start, lines) in enumerate(blocks):
         if lines == ["```"]:
@@ -130,8 +154,8 @@ def check_style(text: str) -> list[StyleFinding]:
             findings.append(StyleFinding("ai_ism", start, m.group()))
 
         for i, line in enumerate(lines):
-            if _NUMBERED_HEADING_RE.match(line):
-                findings.append(StyleFinding("numbered_heading", start + i, line.strip()))
+            if m := _HEADING_RE.match(line):
+                headings.append((start + i, m.group(1).strip(), line.strip()))
         if _LIST_ITEM_RE.match(lines[0]):
             for item_line, item in _list_items(start, lines):
                 words = len(item.split())
@@ -148,8 +172,6 @@ def check_style(text: str) -> list[StyleFinding]:
             continue
         if _NUMBERED_PROSE_RE.match(lines[0].lstrip()):
             findings.append(StyleFinding("numbered_paragraph", start, _excerpt(block)))
-        # A one-line lead-in such as "Here is the loop:" introduces the code or
-        # list after it; it is not a paragraph.
         is_lead_in = (
             len(lines) == 1
             and block.rstrip().endswith(":")
@@ -161,8 +183,13 @@ def check_style(text: str) -> list[StyleFinding]:
                 StyleFinding(
                     "short_paragraph",
                     start,
-                    # full text (it is short) so the humanizer can find it
                     f"{words} words (min {MIN_PARAGRAPH_WORDS}): {' '.join(block.split())}",
                 )
             )
-    return findings
+    flagged = set(numbered_headings([title for _, title, _ in headings]))
+    findings += [
+        StyleFinding("numbered_heading", line, raw)
+        for line, title, raw in headings
+        if title in flagged
+    ]
+    return sorted(findings, key=lambda f: f.line)

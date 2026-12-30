@@ -6,13 +6,14 @@ errors back to the model as a retry, up to MAX_OUTLINE_RETRIES times.
 
 import re
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from pydantic_ai import Agent, ToolOutput
+
+from style_gate import numbered_headings
 
 MAX_OUTLINE_RETRIES = 3
 MAX_INTRO_WORDS = 80
 MAX_POINT_WORDS = 30
-NUMBERED = re.compile(r"^\s*(\d+[.):]|step\s+\d+|part\s+\d+|[ivx]+[.)])\s*", re.IGNORECASE)
 
 INSTRUCTIONS = """
 You are a technical content strategist. Plan a blog post for software
@@ -42,7 +43,7 @@ def _check_heading(value: str) -> str:
     value = value.strip()
     if not value:
         raise ValueError("must not be empty")
-    if NUMBERED.match(value):
+    if numbered_headings([value]):
         raise ValueError(f"must not be numbered: {value!r}")
     return value
 
@@ -98,6 +99,13 @@ class Outline(BaseModel):
         if re.search(r"\boutline\b", value, re.IGNORECASE):
             raise ValueError('must not mention the word "outline"')
         return value
+
+    @model_validator(mode="after")
+    def sections_are_not_a_numbered_run(self) -> "Outline":
+        numbered = numbered_headings([s.heading for s in self.sections])
+        if numbered:
+            raise ValueError(f"section headings must not be numbered: {numbered}")
+        return self
 
     @field_validator("conclusion")
     @classmethod

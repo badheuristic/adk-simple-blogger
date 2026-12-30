@@ -49,11 +49,22 @@ def test_valid_outline_passes():
             "31 words",
         ),
         ({"conclusion": []}, "at least 1"),
+        (
+            {"sections": [{"heading": f"{n} Topic {n}", "points": ["a", "b"]}
+                          for n in range(1, 5)]},
+            "section headings must not be numbered",
+        ),
     ],
 )
 def test_invalid_outline_names_the_problem(overrides, message):
     with pytest.raises(ValidationError, match=message):
         Outline.model_validate(outline(**overrides))
+
+
+def test_one_heading_starting_with_a_number_is_allowed():
+    sections = outline()["sections"]
+    sections[0] = {"heading": "10 Mistakes Teams Make", "points": ["a", "b"]}
+    assert Outline.model_validate(outline(sections=sections, title="5 Retry Rules"))
 
 
 def test_markdown_has_one_title_sections_and_conclusion():

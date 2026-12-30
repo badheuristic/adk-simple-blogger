@@ -116,3 +116,9 @@ def test_short_paragraph_ending_in_colon_without_code_still_fails():
 def test_short_paragraph_finding_has_full_text():
     text = "one two three four five six seven eight nine ten eleven twelve"
     assert check_style(text)[0].excerpt.endswith(text)
+
+
+def test_bare_numbers_count_only_as_a_run():
+    run = f"## 1 Introduction\n\n{LONG}\n\n## 2 Design\n\n{LONG}"
+    assert rules(run) == ["numbered_heading", "numbered_heading"]
+    assert rules(f"## 10 Mistakes to Avoid\n\n{LONG}") == []
