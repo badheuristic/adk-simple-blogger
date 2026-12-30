@@ -1,57 +1,59 @@
 """Pydantic AI backend for the Streamlit UI.
 
-The Blogger agent checks text with `check_style` and hands topics to the
-Planner through the `plan_outline` output function, whose outline becomes the
-turn's reply unchanged. Each turn returns the reply plus a flat list of trace
-steps; the Planner's steps follow the `plan_outline` call that ran it.
+The Blogger agent only routes. Text to check goes to `check_style`. Topics go
+to output functions that run fixed Python pipelines, and their result is the
+turn's reply unchanged:
+
+- `plan_outline`: Planner -> outline.
+- `write_post`: Planner (unless the current outline is reused) -> Writer, one
+  part at a time, each gated by the style checks -> article.
+
+Each turn returns the reply plus a flat list of trace steps; a pipeline's
+steps follow the call that ran it.
 """
 
-import json
 import os
 import time
 from dataclasses import asdict, dataclass, field
-from typing import Literal
 
 os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 from dotenv import load_dotenv
-from pydantic_ai import Agent, RunContext, ToolOutput, capture_run_messages
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput, capture_run_messages
 from pydantic_ai.exceptions import AgentRunError
-from pydantic_ai.messages import (
-    ModelMessage,
-    ModelRequest,
-    ModelResponse,
-    RetryPromptPart,
-    SystemPromptPart,
-    TextPart,
-    ThinkingPart,
-    ToolCallPart,
-    ToolReturnPart,
-    UserPromptPart,
-)
+from pydantic_ai.messages import ModelMessage
 
-from planner import make_planner, to_markdown
+from planner import Outline, make_planner, to_markdown
 from style_gate import check_style as _check_style
+from tracing import Step, steps_from_messages
+from writer import make_writer, write_article
 
 load_dotenv()
 
 AGENT_NAME = "Blogger"
 INSTRUCTIONS = """
-You are a writing assistant for technical blog posts.
+You are a writing assistant for technical blog posts. You route each message
+to the right tool; you never write outlines or articles yourself.
 
 CASE 1: the user gives you text to check.
   Call the `check_style` tool with the exact text, then explain each finding
   in one short line and suggest a fix.
 
-CASE 2: the user gives a topic, or asks for a post or an outline.
+CASE 2: the user gives only a topic, or asks for an outline or plan.
   Call `plan_outline` with the topic and any audience, angle or scope the
-  user asked for. Its result is shown to the user as your reply.
+  user asked for.
 
-CASE 3: the user asks to change an outline you produced.
-  Call `plan_outline` with the original topic plus the requested changes.
+CASE 3: the user asks to change the current outline.
+  Call `plan_outline` with the original topic and `changes` describing what
+  to change.
 
-CASE 4: anything else (a question about writing, a greeting).
+CASE 4: the user asks for a full post, article or draft.
+  Call `write_post` with the topic, including any audience, angle or scope.
+  Set `use_current_outline` to true only when the user refers to the current
+  outline ("write it", "draft this"); then pass its title as the topic.
+
+CASE 5: anything else (a question about writing, a greeting).
   Answer briefly and directly in Markdown.
 """
 
@@ -73,47 +75,18 @@ def check_style(text: str) -> list[dict]:
 
 
 @dataclass
-class TurnDeps:
-    nested_steps: dict[str, list["Step"]] = field(default_factory=dict)
+class Session:
+    """What carries over between turns of one conversation."""
 
-
-def make_agent(model=None) -> Agent[TurnDeps, str]:
-    model = model or model_name()
-    planner = make_planner(model)
-
-    async def plan_outline(ctx: RunContext[TurnDeps], topic: str) -> str:
-        """Plan a blog post outline for a topic and return it as Markdown."""
-        with capture_run_messages() as messages:
-            try:
-                result = await planner.run(topic, usage=ctx.usage)
-            finally:
-                ctx.deps.nested_steps[ctx.tool_call_id] = steps_from_messages(
-                    messages, planner.name
-                )
-        return to_markdown(result.output)
-
-    return Agent(
-        model,
-        name=AGENT_NAME,
-        instructions=INSTRUCTIONS,
-        deps_type=TurnDeps,
-        tools=[check_style],
-        output_type=[ToolOutput(plan_outline, name="plan_outline"), str],
-    )
-
-
-StepKind = Literal["instructions", "prompt", "model", "tool", "retry"]
+    history: list[ModelMessage] = field(default_factory=list)
+    outline: Outline | None = None
 
 
 @dataclass
-class Step:
-    kind: StepKind
-    agent: str
-    title: str
-    body: str = ""
-    result: str = ""
-    meta: str = ""
-    failed: bool = False
+class TurnDeps:
+    outline: Outline | None = None
+    nested_steps: dict[str, list[Step]] = field(default_factory=dict)
+    warnings: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -121,6 +94,7 @@ class Turn:
     prompt: str
     output: str = ""
     steps: list[Step] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
     seconds: float = 0.0
     requests: int = 0
     tool_calls: int = 0
@@ -129,109 +103,110 @@ class Turn:
     error: str = ""
 
 
-def _json(value) -> str:
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except ValueError:
-            return value
-    return json.dumps(value, indent=2, ensure_ascii=False, default=str)
+def planner_prompt(topic: str, changes: str, current: Outline | None) -> str:
+    if changes and current is not None:
+        return (
+            f"Topic: {topic}\n\nCurrent plan:\n\n{to_markdown(current)}\n"
+            f"Revise the current plan with these changes and keep the rest:\n{changes}\n"
+        )
+    return f"Topic: {topic}"
 
 
-def steps_from_messages(
-    messages: list[ModelMessage],
-    agent: str,
-    nested: dict[str, list[Step]] | None = None,
-) -> list[Step]:
-    """Flatten messages into trace steps; a tool call and its result share a step.
+def require_topic(topic: str) -> str:
+    topic = topic.strip()
+    if not topic:
+        raise ModelRetry("`topic` is empty. Pass the topic the user asked about.")
+    return topic
 
-    `nested` maps a tool call id to the steps of the agent that call ran; they
-    are placed right after the call.
+
+def make_agent(model=None) -> Agent[TurnDeps, str]:
+    model = model or model_name()
+    planner = make_planner(model)
+    writer = make_writer(model)
+
+    async def run_planner(ctx: RunContext[TurnDeps], prompt: str, steps: list[Step]) -> Outline:
+        with capture_run_messages() as messages:
+            try:
+                result = await planner.run(prompt, usage=ctx.usage)
+            finally:
+                steps.extend(steps_from_messages(messages, planner.name))
+        ctx.deps.outline = result.output
+        return result.output
+
+    async def plan_outline(ctx: RunContext[TurnDeps], topic: str, changes: str = "") -> str:
+        """Plan a blog post outline, or revise the current one, and return it."""
+        topic = require_topic(topic)
+        steps = ctx.deps.nested_steps.setdefault(ctx.tool_call_id, [])
+        outline = await run_planner(ctx, planner_prompt(topic, changes, ctx.deps.outline), steps)
+        return to_markdown(outline)
+
+    async def write_post(
+        ctx: RunContext[TurnDeps], topic: str, use_current_outline: bool = False
+    ) -> str:
+        """Write a full blog post on `topic`, reusing the current outline if asked."""
+        outline = ctx.deps.outline if use_current_outline else None
+        if outline is None:
+            topic = require_topic(topic)
+        steps = ctx.deps.nested_steps.setdefault(ctx.tool_call_id, [])
+        if outline is None:
+            outline = await run_planner(ctx, planner_prompt(topic, "", None), steps)
+        article = await write_article(writer, outline, ctx.usage, steps)
+        ctx.deps.warnings.extend(article.warnings)
+        return article.markdown
+
+    agent = Agent(
+        model,
+        name=AGENT_NAME,
+        instructions=INSTRUCTIONS,
+        deps_type=TurnDeps,
+        tools=[check_style],
+        output_type=[
+            ToolOutput(plan_outline, name="plan_outline"),
+            ToolOutput(write_post, name="write_post"),
+            str,
+        ],
+    )
+
+    @agent.instructions
+    def current_outline(ctx: RunContext[TurnDeps]) -> str:
+        if ctx.deps.outline is None:
+            return "There is no current outline."
+        return f'The current outline is "{ctx.deps.outline.title}".'
+
+    return agent
+
+
+def run_turn(agent: Agent[TurnDeps, str], prompt: str, session: Session) -> Turn:
+    """Run one user turn and update `session` if it succeeds.
+
+    Model and run failures are returned on the Turn and leave `session` as it was.
     """
-    nested = nested or {}
-    steps: list[Step] = []
-    tool_steps: dict[str, Step] = {}
-    last_instructions = None
-    for message in messages:
-        if isinstance(message, ModelRequest):
-            if message.instructions and message.instructions != last_instructions:
-                last_instructions = message.instructions
-                steps.append(
-                    Step("instructions", agent, "Instructions", message.instructions.strip())
-                )
-            for part in message.parts:
-                if isinstance(part, SystemPromptPart):
-                    steps.append(Step("instructions", agent, "System prompt", part.content))
-                elif isinstance(part, UserPromptPart):
-                    content = part.content if isinstance(part.content, str) else str(part.content)
-                    steps.append(Step("prompt", agent, "Prompt", content))
-                elif isinstance(part, ToolReturnPart):
-                    step = tool_steps.get(part.tool_call_id)
-                    if step is not None:
-                        step.result = _json(part.content)
-                        step.failed = part.outcome != "success"
-                elif isinstance(part, RetryPromptPart):
-                    step = tool_steps.get(part.tool_call_id) if part.tool_name else None
-                    if step is not None:
-                        step.result, step.failed = str(part.content), True
-                    else:
-                        steps.append(
-                            Step("retry", agent, "Retry", str(part.content), failed=True)
-                        )
-        elif isinstance(message, ModelResponse):
-            text = "\n\n".join(
-                p.content for p in message.parts if isinstance(p, TextPart) and p.content
-            )
-            thinking = [p for p in message.parts if isinstance(p, ThinkingPart)]
-            calls = [p for p in message.parts if isinstance(p, ToolCallPart)]
-            usage = message.usage
-            meta = " · ".join(
-                x
-                for x in (
-                    f"{message.duration.total_seconds():.1f} s" if message.duration else "",
-                    f"{usage.input_tokens:,} in / {usage.output_tokens:,} out" if usage else "",
-                )
-                if x
-            )
-            summary = text or (
-                "Calls " + ", ".join(f"`{c.tool_name}`" for c in calls) if calls else ""
-            )
-            if thinking:
-                summary = "*Thinking hidden*\n\n" + summary
-            steps.append(Step("model", agent, message.model_name or "Model", summary, meta=meta))
-            for call in calls:
-                step = Step("tool", agent, call.tool_name, _json(call.args))
-                tool_steps[call.tool_call_id] = step
-                steps.append(step)
-                steps.extend(nested.get(call.tool_call_id, []))
-    return steps
-
-
-def run_turn(
-    agent: Agent[TurnDeps, str], prompt: str, history: list[ModelMessage]
-) -> tuple[Turn, list[ModelMessage]]:
-    """Run one user turn. Model and run failures are returned on the Turn."""
     turn = Turn(prompt=prompt)
-    deps = TurnDeps()
+    deps = TurnDeps(outline=session.outline)
     name = agent.name or AGENT_NAME
     start = time.perf_counter()
     with capture_run_messages() as messages:
         try:
-            result = agent.run_sync(prompt, message_history=history, deps=deps)
+            result = agent.run_sync(prompt, message_history=session.history, deps=deps)
         except AgentRunError as error:
             turn.seconds = time.perf_counter() - start
             turn.error = f"{type(error).__name__}: {error}"
-            turn.steps = steps_from_messages(messages[len(history):], name, deps.nested_steps)
+            turn.steps = steps_from_messages(
+                messages[len(session.history):], name, deps.nested_steps
+            )
             for step in turn.steps:
                 if step.kind == "tool" and not step.result:
                     step.result, step.failed = turn.error, True
-            return turn, history
+            return turn
     turn.seconds = time.perf_counter() - start
     turn.output = result.output
+    turn.warnings = deps.warnings
     turn.steps = steps_from_messages(result.new_messages(), name, deps.nested_steps)
     usage = result.usage
     turn.requests = usage.requests
-    turn.tool_calls = sum(step.kind == "tool" for step in turn.steps)
+    turn.tool_calls = sum(step.kind in ("tool", "check") for step in turn.steps)
     turn.input_tokens = usage.input_tokens or 0
     turn.output_tokens = usage.output_tokens or 0
-    return turn, result.all_messages()
+    session.history = result.all_messages()
+    session.outline = deps.outline
+    return turn

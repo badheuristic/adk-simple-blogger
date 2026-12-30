@@ -52,6 +52,17 @@ The Blogger agent routes each message:
   intro. Validation errors go back to the model as retries, and after 3
   failed retries the turn ends with an error. The validated outline is the
   reply, so the Blogger never retypes it.
+- A request for a full post goes to `write_post`, a fixed Python pipeline:
+  the Planner (or the current outline, for "write it"), then the Writer
+  (`writer.py`). The Writer drafts the opening, each section and the
+  conclusion as separate, concurrent calls that each see the whole plan.
+  Python adds the title and headings. Each part runs through the style gate;
+  a failing part gets its findings back and is rewritten, up to 3 attempts.
+  A part that never passes keeps its attempt with the fewest findings, and
+  the reply shows a warning for it.
+
+The current outline carries over between turns, so "write it" or "add a
+section on X" works on the outline you just reviewed.
 
 ## Validation
 

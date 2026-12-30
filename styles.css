@@ -19,6 +19,12 @@ h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
 }
 [data-testid="stSidebarHeader"] { padding-bottom: 0; }
 .trace-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
+.trace-stage {
+  margin: 0.9rem 0 0; font-size: 0.8rem; font-weight: 600;
+  letter-spacing: 0.02em; text-transform: uppercase; opacity: 0.75;
+}
+.trace-stage span { font-weight: 400; text-transform: none; letter-spacing: 0; opacity: 0.8; }
+.trace-stage.failed { color: #C93400; opacity: 1; }
 
 [data-testid="stSidebarCollapseButton"] { display: block !important; visibility: visible !important; }
 [data-testid="stSidebarCollapseButton"] {

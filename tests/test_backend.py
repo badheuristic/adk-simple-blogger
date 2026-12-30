@@ -1,12 +1,13 @@
-"""Backend trace tests with a scripted model (no LLM calls)."""
+"""Backend routing and trace tests with a scripted model (no LLM calls)."""
 
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 import backend
-from planner import MAX_OUTLINE_RETRIES
+from planner import MAX_OUTLINE_RETRIES, Outline
 from tests.test_planner import outline
+from tests.test_writer import GOOD
 
 
 def scripted(messages, info):
@@ -17,19 +18,19 @@ def scripted(messages, info):
 
 
 def test_turn_records_answer_usage_and_steps():
-    agent = backend.make_agent(FunctionModel(scripted))
-    turn, history = backend.run_turn(agent, "Check: Too short.", [])
+    session = backend.Session()
+    turn = backend.run_turn(backend.make_agent(FunctionModel(scripted)), "Check: Too short.", session)
 
     assert turn.error == ""
     assert turn.output == "One paragraph is too short."
     assert turn.requests == 2 and turn.tool_calls == 1
     assert [s.kind for s in turn.steps] == ["instructions", "prompt", "model", "tool", "model"]
-    assert len(history) == 4
+    assert len(session.history) == 4
 
 
 def test_tool_call_and_result_share_one_step():
     agent = backend.make_agent(FunctionModel(scripted))
-    turn, _ = backend.run_turn(agent, "Check: Too short.", [])
+    turn = backend.run_turn(agent, "Check: Too short.", backend.Session())
 
     tool = next(s for s in turn.steps if s.kind == "tool")
     assert tool.title == "check_style"
@@ -46,8 +47,9 @@ def test_history_carries_into_next_turn():
         return ModelResponse(parts=[TextPart("ok")])
 
     agent = backend.make_agent(FunctionModel(echo))
-    _, history = backend.run_turn(agent, "first", [])
-    backend.run_turn(agent, "second", history)
+    session = backend.Session()
+    backend.run_turn(agent, "first", session)
+    backend.run_turn(agent, "second", session)
     assert seen == [1, 3]
 
 
@@ -55,10 +57,10 @@ def test_errors_are_returned_not_raised():
     def boom(messages, info):
         raise ModelHTTPError(503, "scripted", body="model down")
 
-    agent = backend.make_agent(FunctionModel(boom))
-    turn, history = backend.run_turn(agent, "hi", [])
+    session = backend.Session()
+    turn = backend.run_turn(backend.make_agent(FunctionModel(boom)), "hi", session)
     assert "model down" in turn.error
-    assert history == []
+    assert session.history == []
 
 
 def test_model_name_maps_gemini_to_google_provider(monkeypatch):
@@ -68,30 +70,41 @@ def test_model_name_maps_gemini_to_google_provider(monkeypatch):
     assert backend.model_name() == "test"
 
 
-def routed(planner_outline):
-    """Blogger calls plan_outline; the Planner submits `planner_outline`."""
+class Script:
+    """Plays all three agents: the Blogger makes `call`, the Planner submits
+    `plan`, the Writer returns GOOD. Records each agent's first prompt."""
 
-    def model(messages, info):
+    def __init__(self, call: tuple[str, dict], plan: dict | None = None):
+        self.call = call
+        self.plan = plan or outline()
+        self.prompts: dict[str, list[str]] = {"Blogger": [], "Planner": [], "Writer": []}
+
+    def __call__(self, messages, info):
+        instructions = messages[-1].instructions or ""
+        if instructions.startswith("You write one part"):
+            self.prompts["Writer"].append(messages[0].parts[-1].content)
+            return ModelResponse(parts=[TextPart(GOOD)])
         if any(t.name == "submit_outline" for t in info.output_tools):
-            return ModelResponse(parts=[ToolCallPart("submit_outline", planner_outline)])
-        return ModelResponse(parts=[ToolCallPart("plan_outline", {"topic": "retries"})])
-
-    return FunctionModel(model)
+            self.prompts["Planner"].append(messages[0].parts[-1].content)
+            return ModelResponse(parts=[ToolCallPart("submit_outline", self.plan)])
+        self.prompts["Blogger"].append(messages[-1].parts[-1].content)
+        return ModelResponse(parts=[ToolCallPart(*self.call)])
 
 
 def test_topic_returns_planner_outline_as_reply():
-    agent = backend.make_agent(routed(outline()))
-    turn, history = backend.run_turn(agent, "Write about retries", [])
+    script = Script(("plan_outline", {"topic": "retries"}))
+    session = backend.Session()
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Retries", session)
 
     assert turn.error == ""
     assert turn.output.startswith("# Retries That Do Not Melt Your Database\n")
-    assert turn.requests == 2
-    assert turn.tool_calls == 2
+    assert turn.requests == 2 and turn.tool_calls == 2
+    assert session.outline.title == "Retries That Do Not Melt Your Database"
 
 
 def test_planner_steps_follow_the_plan_outline_call():
-    agent = backend.make_agent(routed(outline()))
-    turn, _ = backend.run_turn(agent, "Write about retries", [])
+    script = Script(("plan_outline", {"topic": "retries"}))
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Retries", backend.Session())
 
     names = [(s.agent, s.kind, s.title) for s in turn.steps if s.kind in ("tool", "prompt")]
     assert names == [
@@ -102,12 +115,81 @@ def test_planner_steps_follow_the_plan_outline_call():
     ]
 
 
-def test_failed_planner_reports_error_with_its_attempts():
-    agent = backend.make_agent(routed(outline(title="1. Numbered")))
-    turn, history = backend.run_turn(agent, "Write about retries", [])
+def test_changes_revise_the_current_outline():
+    script = Script(("plan_outline", {"topic": "retries", "changes": "Add jitter."}))
+    session = backend.Session(outline=Outline.model_validate(outline()))
+    backend.run_turn(backend.make_agent(FunctionModel(script)), "Add jitter", session)
+
+    prompt = script.prompts["Planner"][0]
+    assert "Current plan:" in prompt and "# Retries That Do Not Melt" in prompt
+    assert prompt.endswith("Add jitter.\n")
+
+
+def test_write_post_plans_then_writes_every_part():
+    script = Script(("write_post", {"topic": "retries", "use_current_outline": False}))
+    session = backend.Session()
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Write it", session)
+
+    assert turn.error == "" and turn.warnings == []
+    assert len(script.prompts["Planner"]) == 1
+    assert len(script.prompts["Writer"]) == 6
+    assert turn.output.startswith("# Retries That Do Not Melt Your Database\n\n" + GOOD)
+    assert session.outline is not None
+    stages = [s.title for s in turn.steps if s.kind == "stage"]
+    assert stages[0] == "Opening" and stages[-1] == "Conclusion"
+
+
+def test_write_post_reuses_the_current_outline():
+    script = Script(("write_post", {"topic": "", "use_current_outline": True}))
+    session = backend.Session(outline=Outline.model_validate(outline()))
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Write it", session)
+
+    assert turn.error == ""
+    assert script.prompts["Planner"] == []
+    assert len(script.prompts["Writer"]) == 6
+
+
+def test_blogger_is_told_about_the_current_outline():
+    seen = []
+
+    def model(messages, info):
+        seen.append(messages[-1].instructions)
+        return ModelResponse(parts=[TextPart("ok")])
+
+    agent = backend.make_agent(FunctionModel(model))
+    backend.run_turn(agent, "hi", backend.Session())
+    backend.run_turn(agent, "hi", backend.Session(outline=Outline.model_validate(outline())))
+    assert seen[0].endswith("There is no current outline.")
+    assert seen[1].endswith('The current outline is "Retries That Do Not Melt Your Database".')
+
+
+def test_failed_planner_reports_error_and_keeps_session():
+    script = Script(("plan_outline", {"topic": "retries"}), plan=outline(title="1. Numbered"))
+    previous = Outline.model_validate(outline())
+    session = backend.Session(outline=previous)
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Retries", session)
 
     assert "UnexpectedModelBehavior" in turn.error
-    assert history == []
+    assert session.history == [] and session.outline is previous
     planner_calls = [s for s in turn.steps if s.agent == "Planner" and s.kind == "tool"]
     assert len(planner_calls) == MAX_OUTLINE_RETRIES + 1
     assert all(s.failed for s in planner_calls)
+
+
+def test_write_post_without_topic_is_sent_back_to_the_blogger():
+    calls = [("write_post", {"topic": " ", "use_current_outline": False}),
+             ("write_post", {"topic": "token buckets", "use_current_outline": False})]
+
+    class Retrying(Script):
+        def __call__(self, messages, info):
+            if self.prompts["Blogger"]:
+                self.call = calls[1]
+            return super().__call__(messages, info)
+
+    script = Retrying(calls[0])
+    turn = backend.run_turn(backend.make_agent(FunctionModel(script)), "Rate limits", backend.Session())
+
+    assert turn.error == ""
+    assert script.prompts["Planner"] == ["Topic: token buckets"]
+    failed = next(s for s in turn.steps if s.title == "write_post")
+    assert failed.failed and "`topic` is empty" in failed.result

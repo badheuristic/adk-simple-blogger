@@ -3,6 +3,7 @@
 Run with:  uv run streamlit run app.py
 """
 
+import html
 from pathlib import Path
 
 import streamlit as st
@@ -10,6 +11,7 @@ import streamlit_shadcn_ui as ui
 from pydantic_ai.exceptions import UserError
 
 import backend
+from tracing import Step
 
 STYLES = Path(__file__).with_name("styles.css")
 
@@ -19,6 +21,7 @@ ICONS = {
     "model": ":material/auto_awesome:",
     "tool": ":material/build:",
     "retry": ":material/replay:",
+    "check": ":material/rule:",
 }
 
 COPY_ICON = (
@@ -62,7 +65,7 @@ export default function ({ parentElement, data }) {
 
 def new_chat() -> None:
     st.session_state.turns = []
-    st.session_state.history = []
+    st.session_state.session = backend.Session()
 
 
 def turn_label(turns: list[backend.Turn], index: int) -> str:
@@ -94,6 +97,8 @@ def render_reply(turn: backend.Turn, index: int) -> None:
         if turn.error:
             st.error(turn.error, icon=":material/error:")
             return
+        for warning in turn.warnings:
+            st.caption(f":orange[:material/warning:] {warning}")
         st.markdown(turn.output)
         copy_button(key=f"copy_{index}", data=turn.output)
 
@@ -114,15 +119,27 @@ def render_conversation(agent, prompt: str | None) -> None:
         with st.chat_message("user", avatar=":material/person:"):
             st.markdown(prompt)
         with st.chat_message("assistant", avatar=":material/edit_note:"):
-            with st.spinner("Thinking…"):
-                turn, history = backend.run_turn(agent, prompt, st.session_state.history)
-        st.session_state.history = history
+            with st.spinner("Working…"):
+                turn = backend.run_turn(agent, prompt, st.session_state.session)
         turns.append(turn)
         st.rerun()
 
 
-def render_step(step: backend.Step, show_agent: bool) -> None:
+def render_step(step: Step, show_agent: bool) -> None:
     prefix = f"{step.agent} · " if show_agent else ""
+    if step.kind == "stage":
+        state = "failed" if step.failed else "passed"
+        st.markdown(
+            f'<p class="trace-stage {state}">{html.escape(step.agent)} · '
+            f'{html.escape(step.title)} <span>{html.escape(step.meta)}</span></p>',
+            unsafe_allow_html=True,
+        )
+        return
+    if step.kind == "check":
+        icon = ":material/error:" if step.failed else ICONS["check"]
+        with st.expander(f"{prefix}`{step.title}`  :gray[{step.meta}]", icon=icon):
+            st.code(step.result, language="json", wrap_lines=True)
+        return
     if step.kind == "tool":
         icon = ":material/error:" if step.failed else ICONS["tool"]
         with st.expander(f"{prefix}`{step.title}`", icon=icon):
@@ -186,7 +203,7 @@ def main() -> None:
     )
     st.html(STYLES)
     st.session_state.setdefault("turns", [])
-    st.session_state.setdefault("history", [])
+    st.session_state.setdefault("session", backend.Session())
 
     if "agent" not in st.session_state:
         try:
