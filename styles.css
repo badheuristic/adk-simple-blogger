@@ -7,7 +7,9 @@
 
 #MainMenu, footer, [data-testid="stMainMenu"], [data-testid="stToolbarActions"],
 [data-testid="stDecoration"], [data-testid="stAppDeployButton"] { display: none; }
-header[data-testid="stHeader"] { background: transparent; }
+header[data-testid="stHeader"] { background: transparent; pointer-events: none; }
+[data-testid="stToolbar"] { pointer-events: none; }
+[data-testid="stExpandSidebarButton"] { pointer-events: auto; }
 .block-container { padding-top: 2.25rem; padding-bottom: 6rem; }
 h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
 .app-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
