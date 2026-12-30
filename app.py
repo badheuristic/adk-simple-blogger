@@ -40,14 +40,22 @@ st.html(
   [data-testid="stSidebarHeader"] { padding-bottom: 0; }
   .trace-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
 
-  /* Panel toggles: same glyphs as a native sidebar button, always visible. */
+  /* Panel toggles: rounded frame with an inset bar (wide = open, sliver = closed).
+     Drawn as SVG masks so they take the theme's text colour. */
   [data-testid="stSidebarCollapseButton"] { display: block !important; visibility: visible !important; }
   :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
-    [data-testid="stIconMaterial"] { font-size: 0; }
+    [data-testid="stIconMaterial"] {
+    font-size: 0; display: inline-flex; width: 1.25rem; height: 1.25rem;
+  }
   :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
-    [data-testid="stIconMaterial"]::after { font-size: 1.3rem; }
-  [data-testid="stSidebarCollapseButton"] [data-testid="stIconMaterial"]::after { content: "side_navigation"; }
-  [data-testid="stExpandSidebarButton"] [data-testid="stIconMaterial"]::after { content: "crop_landscape"; }
+    [data-testid="stIconMaterial"]::after {
+    content: ""; display: block; width: 1.25rem; height: 1.25rem;
+    background-color: currentColor;
+    -webkit-mask: var(--panel-icon) center / contain no-repeat;
+            mask: var(--panel-icon) center / contain no-repeat;
+  }
+  [data-testid="stSidebarCollapseButton"] { --panel-icon: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='4.5' height='9' rx='1.5' fill='black'/%3E%3C/svg%3E\"); }
+  [data-testid="stExpandSidebarButton"] { --panel-icon: url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'%3E%3Crect x='1.75' y='3.25' width='16.5' height='13.5' rx='3.5' fill='none' stroke='black' stroke-width='1.5'/%3E%3Crect x='4' y='5.5' width='2' height='9' rx='1' fill='black'/%3E%3C/svg%3E\"); }
   :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"]) {
     border-radius: 8px;
   }
