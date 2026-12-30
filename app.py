@@ -7,7 +7,8 @@ import streamlit as st
 
 import backend
 
-st.set_page_config(page_title="Blogger", page_icon=":material/edit_note:", layout="wide")
+st.set_page_config(page_title="Blogger", page_icon=":material/edit_note:",
+                   initial_sidebar_state="expanded")
 
 st.html(
     """
@@ -20,8 +21,10 @@ st.html(
   }
   #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"] { display: none; }
   header[data-testid="stHeader"] { background: transparent; }
-  .block-container { padding-top: 1.5rem; padding-bottom: 5rem; max-width: 1280px; }
+  .block-container { padding-top: 2.5rem; padding-bottom: 6rem; }
   h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
+  .app-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
+  [data-testid="stSidebar"] h3 { font-size: 0.95rem; }
   [data-testid="stExpander"] details {
     border-radius: 12px;
     border-color: rgba(128, 128, 128, 0.18);
@@ -55,46 +58,42 @@ def new_chat() -> None:
 
 # ---------------------------------------------------------------- header
 
-title, actions = st.columns([4, 1], vertical_alignment="bottom")
-title.title("Blogger")
+title, actions = st.columns([4, 1], vertical_alignment="center")
+title.markdown(
+    f'<p class="app-title">Blogger <span class="muted">· {backend.model_name()}</span></p>',
+    unsafe_allow_html=True,
+)
 with actions:
     st.button("New chat", icon=":material/add:", type="tertiary", on_click=new_chat,
               disabled=not state.turns, width="stretch")
-st.markdown(f'<p class="muted">{backend.model_name()}</p>', unsafe_allow_html=True)
 
 prompt = st.chat_input("Ask for a draft, or paste text to check its style")
 
-chat_col, trace_col = st.columns([1.1, 1], gap="large")
-
 # ---------------------------------------------------------------- conversation
 
-with chat_col:
-    st.subheader("Conversation")
-    chat = st.container(height=520, border=False, autoscroll=True)
-    with chat:
-        if not state.turns and not prompt:
-            st.markdown(
-                '<p class="muted">Start a conversation below. Each reply has a '
-                "trace on the right showing the model calls and tool calls behind it.</p>",
-                unsafe_allow_html=True,
-            )
-        for turn in state.turns:
-            with st.chat_message("user", avatar=":material/person:"):
-                st.markdown(turn.prompt)
-            with st.chat_message("assistant", avatar=":material/edit_note:"):
-                if turn.error:
-                    st.error(turn.error, icon=":material/error:")
-                else:
-                    st.markdown(turn.output)
-        if prompt:
-            with st.chat_message("user", avatar=":material/person:"):
-                st.markdown(prompt)
-            with st.chat_message("assistant", avatar=":material/edit_note:"):
-                with st.spinner("Thinking…"):
-                    turn, state.history = backend.run_turn(state.agent, prompt, state.history)
-            state.turns.append(turn)
-            state.selected_turn = len(state.turns) - 1
-            st.rerun()
+if not state.turns and not prompt:
+    st.markdown(
+        '<p class="muted">Start a conversation below. The sidebar shows the trace '
+        "for each reply: the model calls and tool calls behind it.</p>",
+        unsafe_allow_html=True,
+    )
+for turn in state.turns:
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(turn.prompt)
+    with st.chat_message("assistant", avatar=":material/edit_note:"):
+        if turn.error:
+            st.error(turn.error, icon=":material/error:")
+        else:
+            st.markdown(turn.output)
+if prompt:
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(prompt)
+    with st.chat_message("assistant", avatar=":material/edit_note:"):
+        with st.spinner("Thinking…"):
+            turn, state.history = backend.run_turn(state.agent, prompt, state.history)
+    state.turns.append(turn)
+    state.selected_turn = len(state.turns) - 1
+    st.rerun()
 
 # ---------------------------------------------------------------- trace
 
@@ -123,7 +122,7 @@ def render_step(step: backend.Step, show_agent: bool) -> None:
             st.markdown(step.body or "_(empty)_")
 
 
-with trace_col:
+with st.sidebar:
     st.subheader("Trace")
     if not state.turns:
         st.markdown('<p class="muted">Nothing to show yet.</p>', unsafe_allow_html=True)
@@ -147,9 +146,8 @@ with trace_col:
                 f"request{'' if turn.requests == 1 else 's'} · {calls} · "
                 f"{turn.input_tokens:,} in / {turn.output_tokens:,} out tokens"
             )
-        with st.container(height=470, border=False):
-            show_agent = len({s.agent for s in turn.steps}) > 1
-            for step in turn.steps:
-                render_step(step, show_agent)
-            if turn.error:
-                st.error(turn.error, icon=":material/error:")
+        show_agent = len({s.agent for s in turn.steps}) > 1
+        for step in turn.steps:
+            render_step(step, show_agent)
+        if turn.error:
+            st.error(turn.error, icon=":material/error:")
