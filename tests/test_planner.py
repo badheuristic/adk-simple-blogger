@@ -1,0 +1,92 @@
+"""Outline validation and the planner's retry loop, with a scripted model."""
+
+import pytest
+from pydantic import ValidationError
+from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.messages import ModelResponse, ToolCallPart, ToolReturnPart
+from pydantic_ai.models.function import FunctionModel
+
+from planner import MAX_OUTLINE_RETRIES, Outline, make_planner, to_markdown
+
+
+def outline(**overrides) -> dict:
+    data = {
+        "title": "Retries That Do Not Melt Your Database",
+        "intro": "Retries hide transient failures until they amplify an outage.",
+        "sections": [
+            {"heading": f"Section {name}", "points": ["First point.", "Second point."]}
+            for name in ("A", "B", "C", "D")
+        ],
+        "conclusion": ["Budget retries like any other resource."],
+    }
+    data.update(overrides)
+    return data
+
+
+def test_valid_outline_passes():
+    assert len(Outline.model_validate(outline()).sections) == 4
+
+
+@pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"sections": outline()["sections"][:3]}, "at least 4"),
+        ({"title": "1. Retries"}, "must not be numbered"),
+        ({"intro": "This outline covers retries."}, '"outline"'),
+        (
+            {"sections": outline()["sections"][:3]
+             + [{"heading": "Conclusion", "points": ["a", "b"]}]},
+            "belongs in `conclusion`",
+        ),
+        (
+            {"sections": [{"heading": "Step 2: Backoff", "points": ["a", "b"]}]
+             + outline()["sections"][1:]},
+            "must not be numbered",
+        ),
+        (
+            {"sections": [{"heading": "Backoff", "points": ["word " * 31, "b"]}]
+             + outline()["sections"][1:]},
+            "31 words",
+        ),
+        ({"conclusion": []}, "at least 1"),
+    ],
+)
+def test_invalid_outline_names_the_problem(overrides, message):
+    with pytest.raises(ValidationError, match=message):
+        Outline.model_validate(outline(**overrides))
+
+
+def test_markdown_has_one_title_sections_and_conclusion():
+    markdown = to_markdown(Outline.model_validate(outline()))
+    lines = markdown.splitlines()
+    assert lines[0] == "# Retries That Do Not Melt Your Database"
+    assert [l for l in lines if l.startswith("## ")][-1] == "## Conclusion"
+    assert sum(l.startswith("## ") for l in lines) == 5
+
+
+def test_planner_retries_with_validation_errors_then_succeeds():
+    attempts = []
+
+    def model(messages, info):
+        attempts.append(messages[-1])
+        data = outline(title="1. Retries") if len(attempts) == 1 else outline()
+        return ModelResponse(parts=[ToolCallPart("submit_outline", data)])
+
+    result = make_planner(FunctionModel(model)).run_sync("retries")
+
+    assert result.output.title == "Retries That Do Not Melt Your Database"
+    retry = next(p for p in attempts[1].parts if isinstance(p, ToolReturnPart))
+    assert retry.outcome == "retried"
+    assert "must not be numbered" in str(retry.content)
+
+
+def test_planner_fails_after_max_retries():
+    calls = []
+
+    def model(messages, info):
+        calls.append(1)
+        return ModelResponse(parts=[ToolCallPart("submit_outline", outline(title="1. Bad"))])
+
+    with pytest.raises(UnexpectedModelBehavior):
+        make_planner(FunctionModel(model)).run_sync("retries")
+    assert len(calls) == MAX_OUTLINE_RETRIES + 1
