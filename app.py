@@ -4,6 +4,7 @@ Run with:  uv run streamlit run app.py
 """
 
 import html
+import time
 from pathlib import Path
 
 import streamlit as st
@@ -14,6 +15,7 @@ import backend
 from tracing import Step
 
 STYLES = Path(__file__).with_name("styles.css")
+REFRESH_SECONDS = 0.25
 
 ICONS = {
     "instructions": ":material/description:",
@@ -103,7 +105,7 @@ def render_reply(turn: backend.Turn, index: int) -> None:
         copy_button(key=f"copy_{index}", data=turn.output)
 
 
-def render_conversation(agent, prompt: str | None) -> None:
+def render_conversation(agent, prompt: str | None, trace_slot) -> None:
     turns = st.session_state.turns
     if not turns and not prompt:
         st.markdown(
@@ -120,18 +122,30 @@ def render_conversation(agent, prompt: str | None) -> None:
             st.markdown(prompt)
         with st.chat_message("assistant", avatar=":material/edit_note:"):
             with st.spinner("Working…"):
-                turn = backend.run_turn(agent, prompt, st.session_state.session)
+                live = backend.LiveTurn(agent, prompt, st.session_state.session)
+                while not live.done:
+                    render_live(trace_slot, live, len(turns) + 1)
+                    time.sleep(REFRESH_SECONDS)
+                turn = live.result()
         turns.append(turn)
         st.rerun()
 
 
 def render_step(step: Step, show_agent: bool) -> None:
     prefix = f"{step.agent} · " if show_agent else ""
+    if step.kind == "pending":
+        st.markdown(
+            f'<p class="trace-pending"><span class="spinner"></span>'
+            f"{html.escape(prefix + step.title)}</p>",
+            unsafe_allow_html=True,
+        )
+        return
     if step.kind == "stage":
-        state = "failed" if step.failed else "passed"
+        state = "running" if step.running else "failed" if step.failed else "passed"
+        meta = "working…" if step.running else step.meta
         st.markdown(
             f'<p class="trace-stage {state}">{html.escape(step.agent)} · '
-            f'{html.escape(step.title)} <span>{html.escape(step.meta)}</span></p>',
+            f'{html.escape(step.title)} <span>{html.escape(meta)}</span></p>',
             unsafe_allow_html=True,
         )
         return
@@ -142,7 +156,10 @@ def render_step(step: Step, show_agent: bool) -> None:
         return
     if step.kind == "tool":
         icon = ":material/error:" if step.failed else ICONS["tool"]
-        with st.expander(f"{prefix}`{step.title}`", icon=icon):
+        label = f"{prefix}`{step.title}`"
+        if step.running:
+            icon, label = ":material/progress_activity:", label + "  :gray[running…]"
+        with st.expander(label, icon=icon):
             st.caption("Arguments")
             st.code(step.body or "{}", language="json")
             st.caption("Error" if step.failed else "Result")
@@ -170,6 +187,20 @@ def turn_summary(turn: backend.Turn) -> str:
     return f"{turn.seconds:.1f} s · {requests} · {calls} · {tokens}"
 
 
+def render_steps(steps: list[Step]) -> None:
+    show_agent = len({s.agent for s in steps}) > 1
+    for step in steps:
+        render_step(step, show_agent)
+
+
+def render_live(slot, live: backend.LiveTurn, number: int) -> None:
+    steps = live.steps()
+    with slot.container():
+        st.markdown('<p class="trace-title">Trace</p>', unsafe_allow_html=True)
+        st.caption(f"Turn {number} · running · {live.seconds:.1f} s")
+        render_steps(steps)
+
+
 def render_trace() -> None:
     turns = st.session_state.turns
     st.markdown('<p class="trace-title">Trace</p>', unsafe_allow_html=True)
@@ -187,9 +218,7 @@ def render_trace() -> None:
     )
     turn = turns[latest if selected is None else selected]
     st.caption(turn_summary(turn))
-    show_agent = len({s.agent for s in turn.steps}) > 1
-    for step in turn.steps:
-        render_step(step, show_agent)
+    render_steps(turn.steps)
     if turn.error:
         st.error(turn.error, icon=":material/error:")
 
@@ -214,8 +243,9 @@ def main() -> None:
 
     render_header(has_turns=bool(st.session_state.turns))
     prompt = st.chat_input("Ask for a draft, or paste text to check its style")
-    render_conversation(st.session_state.agent, prompt)
-    with st.sidebar:
+    trace_slot = st.sidebar.empty()
+    render_conversation(st.session_state.agent, prompt, trace_slot)
+    with trace_slot.container():
         render_trace()
 
 
