@@ -29,3 +29,18 @@ def test_second_turn_adds_turn_picker(monkeypatch):
     assert not at.exception
     assert len(at.chat_message) == 4
     assert at.session_state.selected_turn == 1
+
+
+def test_trace_panel_toggles(monkeypatch):
+    monkeypatch.setenv("MODEL", "test")
+    at = AppTest.from_file(APP, default_timeout=30).run()
+    at.chat_input[0].set_value("Check this text please").run()
+    assert any("check_style" in e.label for e in at.expander)
+
+    at.button(key="trace_toggle").click().run()
+    assert not at.exception
+    assert not at.expander  # trace hidden
+    assert len(at.chat_message) == 2  # conversation still there
+
+    at.button(key="trace_toggle").click().run()
+    assert any("check_style" in e.label for e in at.expander)
