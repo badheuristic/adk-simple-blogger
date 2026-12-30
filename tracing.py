@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 from typing import Literal
 
+from pydantic_ai import capture_run_messages
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -53,7 +54,6 @@ def steps_from_messages(
     messages: list[ModelMessage],
     agent: str,
     nested: dict[str, list[Step]] | None = None,
-    show_instructions: bool = True,
 ) -> list[Step]:
     """Flatten messages into trace steps; a tool call and its result share a step.
 
@@ -68,10 +68,9 @@ def steps_from_messages(
     for message in messages:
         if isinstance(message, ModelRequest):
             if message.instructions and message.instructions != last_instructions:
-                if show_instructions:
-                    steps.append(
-                        Step("instructions", agent, "Instructions", message.instructions.strip())
-                    )
+                steps.append(
+                    Step("instructions", agent, "Instructions", message.instructions.strip())
+                )
                 last_instructions = message.instructions
             for part in message.parts:
                 if isinstance(part, SystemPromptPart):
@@ -111,3 +110,26 @@ def steps_from_messages(
                 steps.append(step)
                 steps.extend(nested.get(call.tool_call_id, []))
     return steps
+
+
+async def traced_run(agent, prompt: str, steps: list[Step], history=(), **kwargs):
+    """Run `agent` and append its trace steps, also when the run fails."""
+    history = list(history)
+    with capture_run_messages() as messages:
+        try:
+            return await agent.run(prompt, message_history=history, **kwargs)
+        finally:
+            steps.extend(steps_from_messages(messages[len(history):], agent.name))
+
+
+def dedupe_instructions(steps: list[Step]) -> list[Step]:
+    """Keep only the first instructions step per agent and text."""
+    seen = set()
+    kept = []
+    for step in steps:
+        if step.kind == "instructions":
+            if (step.agent, step.body) in seen:
+                continue
+            seen.add((step.agent, step.body))
+        kept.append(step)
+    return kept
