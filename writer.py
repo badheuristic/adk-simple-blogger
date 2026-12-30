@@ -25,7 +25,7 @@ from checker import CoverageInput, checklist_prompt, make_checker
 from editor import edit_prompt, findings_by_block, make_editor, split_blocks
 from planner import Outline, to_markdown
 from style_gate import AI_ISMS, StyleFinding, check_style
-from tracing import Step, dedupe_instructions, to_json, traced_run
+from tracing import Lane, Step, to_json, traced_run
 
 MAX_CONTENT_ROUNDS = 2
 MAX_STYLE_ROUNDS = 2
@@ -83,9 +83,9 @@ class Team:
     def sharing(self, usage: RunUsage) -> "Team":
         return replace(self, usage=usage)
 
-    def run(self, agent: Agent, prompt: str, steps: list[Step], **kwargs):
+    def run(self, agent: Agent, prompt: str, lane: Lane, **kwargs):
         return traced_run(
-            agent, prompt, steps, usage=self.usage, usage_limits=PIPELINE_LIMITS, **kwargs
+            agent, prompt, lane, usage=self.usage, usage_limits=PIPELINE_LIMITS, **kwargs
         )
 
 
@@ -181,19 +181,19 @@ async def gather_all(coroutines) -> list:
     return [task.result() for task in tasks]
 
 
-async def check_coverage(team: Team, body: str, points: list[str], steps: list[Step]):
+async def check_coverage(team: Team, body: str, points: list[str], lane: Lane):
     """Missing points, or None when the Checker could not give a valid answer."""
     try:
         result = await team.run(
-            team.checker, checklist_prompt(body, points), steps, deps=CoverageInput(body, points)
+            team.checker, checklist_prompt(body, points), lane, deps=CoverageInput(body, points)
         )
     except UnexpectedModelBehavior as error:
-        steps.append(
+        lane.add(
             Step("check", "Checker", "coverage", result=str(error), meta="unverified", failed=True)
         )
         return None
     missing = [points[c.point - 1] for c in result.output.points if not c.covered]
-    steps.append(
+    lane.add(
         Step(
             "check",
             "Checker",
@@ -206,9 +206,9 @@ async def check_coverage(team: Team, body: str, points: list[str], steps: list[S
     return missing
 
 
-def gate(body: str, steps: list[Step]) -> list[StyleFinding]:
+def gate(body: str, lane: Lane) -> list[StyleFinding]:
     findings = findings_for(body)
-    steps.append(
+    lane.add(
         Step(
             "check",
             "Style gate",
@@ -221,65 +221,59 @@ def gate(body: str, steps: list[Step]) -> list[StyleFinding]:
     return findings
 
 
-async def edit_block(team: Team, blocks, index: int, findings, steps: list[Step]) -> str:
-    result = await team.run(team.editor, edit_prompt(blocks, index, findings), steps)
+async def edit_block(team: Team, blocks, index: int, findings, lane: Lane) -> str:
+    result = await team.run(team.editor, edit_prompt(blocks, index, findings), lane)
     return result.output
 
 
-async def fix_style(
-    team: Team, body: str, steps: list[Step]
-) -> tuple[str, list[StyleFinding], bool]:
-    findings = gate(body, steps)
+async def fix_style(team: Team, body: str, lane: Lane) -> tuple[str, list[StyleFinding], bool]:
+    findings = gate(body, lane)
     edited = False
     for _ in range(MAX_STYLE_ROUNDS):
         if not findings:
             break
         blocks = split_blocks(body)
         targets = sorted(findings_by_block(blocks, findings).items())
-        edit_steps: list[list[Step]] = [[] for _ in targets]
-        try:
-            replacements = await gather_all(
-                edit_block(team, blocks, index, block_findings, edit_steps[n])
-                for n, (index, block_findings) in enumerate(targets)
-            )
-        finally:
-            for collected in edit_steps:
-                steps.extend(collected)
+        edit_lanes = [lane.lane() for _ in targets]
+        replacements = await gather_all(
+            edit_block(team, blocks, index, block_findings, edit_lanes[n])
+            for n, (index, block_findings) in enumerate(targets)
+        )
         texts = [text for _, text in blocks]
         for (index, _), replacement in zip(targets, replacements):
             texts[index] = replacement
         body = "\n\n".join(texts)
         edited = True
-        findings = gate(body, steps)
+        findings = gate(body, lane)
     return body, findings, edited
 
 
 async def write_part(
-    team: Team, outline: Outline, parts: list[Part], index: int, steps: list[Step]
+    team: Team, outline: Outline, parts: list[Part], index: int, lane: Lane
 ) -> PartResult:
     part = parts[index]
-    stage = Step("stage", "Writer", part.label)
-    steps.append(stage)
+    stage = lane.add(Step("stage", "Writer", part.label, running=True))
 
-    result = await team.run(team.writer, brief(outline, parts, index), steps)
+    result = await team.run(team.writer, brief(outline, parts, index), lane)
     history = result.all_messages()
     body = result.output.strip()
-    missing = await check_coverage(team, body, part.points, steps)
+    missing = await check_coverage(team, body, part.points, lane)
     for _ in range(MAX_CONTENT_ROUNDS):
         if not missing:
             break
-        result = await team.run(team.writer, missing_prompt(missing), steps, history=history)
+        result = await team.run(team.writer, missing_prompt(missing), lane, history=history)
         history = result.all_messages()
         body = result.output.strip()
-        missing = await check_coverage(team, body, part.points, steps)
+        missing = await check_coverage(team, body, part.points, lane)
 
-    body, findings, edited = await fix_style(team, body, steps)
+    body, findings, edited = await fix_style(team, body, lane)
     if edited and missing is not None:
-        missing = await check_coverage(team, body, part.points, steps)
+        missing = await check_coverage(team, body, part.points, lane)
 
     outcome = PartResult(part, body, findings, missing or [], unverified=missing is None)
     stage.failed = bool(outcome.problems)
     stage.meta = " · ".join(outcome.problems) or "passed"
+    stage.running = False
     return outcome
 
 
@@ -292,16 +286,13 @@ def assemble(outline: Outline, results: list[PartResult]) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-async def write_article(team: Team, outline: Outline, steps: list[Step]) -> Article:
-    """Write every part concurrently; trace steps are appended in part order."""
+async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
+    """Write every part concurrently, each into its own lane, in part order."""
     parts = parts_of(outline)
-    part_steps: list[list[Step]] = [[] for _ in parts]
-    try:
-        results = await gather_all(
-            write_part(team, outline, parts, i, part_steps[i]) for i in range(len(parts))
-        )
-    finally:
-        steps.extend(dedupe_instructions([s for collected in part_steps for s in collected]))
+    part_lanes = [lane.lane() for _ in parts]
+    results = await gather_all(
+        write_part(team, outline, parts, i, part_lanes[i]) for i in range(len(parts))
+    )
     warnings = [f"{r.part.label}: {', '.join(r.problems)}" for r in results if r.problems]
     return Article(assemble(outline, results), warnings)
 

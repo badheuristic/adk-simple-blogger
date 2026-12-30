@@ -6,6 +6,7 @@ from planner import Outline
 from editor import findings_by_block, split_blocks
 from style_gate import check_style
 from tests.scripted import BAD, GOOD, Script, checklist, cover_all, outline
+from tracing import Lane, dedupe_instructions
 from writer import (
     MAX_CONTENT_ROUNDS,
     MAX_STYLE_ROUNDS,
@@ -21,9 +22,9 @@ OTHER = " ".join(["other"] * 55)
 
 
 def run(script: Script):
-    steps = []
-    article = asyncio.run(write_article(make_team(script.model()), PLAN, steps))
-    return article, steps
+    lane = Lane()
+    article = asyncio.run(write_article(make_team(script.model()), PLAN, lane))
+    return article, dedupe_instructions(lane.snapshot())
 
 
 def stages(steps):

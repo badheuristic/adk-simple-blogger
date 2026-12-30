@@ -13,7 +13,9 @@ Each turn returns the reply plus a flat list of trace steps; a pipeline's
 steps follow the call that ran it.
 """
 
+import asyncio
 import os
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 
@@ -21,13 +23,13 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 from dotenv import load_dotenv
-from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput, capture_run_messages
+from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage
 
 from planner import Outline, make_planner, to_markdown
 from style_gate import check_style as _check_style
-from tracing import Step, steps_from_messages, traced_run
+from tracing import Lane, LiveRun, Step, dedupe_instructions, traced_run
 from writer import PIPELINE_LIMITS, make_team, write_article
 
 load_dotenv()
@@ -86,7 +88,7 @@ class Session:
 @dataclass
 class TurnDeps:
     outline: Outline | None = None
-    nested_steps: dict[str, list[Step]] = field(default_factory=dict)
+    live: LiveRun = field(default_factory=lambda: LiveRun(AGENT_NAME))
     warnings: list[str] = field(default_factory=list)
 
 
@@ -125,9 +127,9 @@ def make_agent(model=None) -> Agent[TurnDeps, str]:
     planner = make_planner(model)
     team = make_team(model)
 
-    async def run_planner(ctx: RunContext[TurnDeps], prompt: str, steps: list[Step]) -> Outline:
+    async def run_planner(ctx: RunContext[TurnDeps], prompt: str, lane: Lane) -> Outline:
         result = await traced_run(
-            planner, prompt, steps, usage=ctx.usage, usage_limits=PIPELINE_LIMITS
+            planner, prompt, lane, usage=ctx.usage, usage_limits=PIPELINE_LIMITS
         )
         ctx.deps.outline = result.output
         return result.output
@@ -135,8 +137,8 @@ def make_agent(model=None) -> Agent[TurnDeps, str]:
     async def plan_outline(ctx: RunContext[TurnDeps], topic: str, changes: str = "") -> str:
         """Plan a blog post outline, or revise the current one, and return it."""
         topic = require_topic(topic)
-        steps = ctx.deps.nested_steps.setdefault(ctx.tool_call_id, [])
-        outline = await run_planner(ctx, planner_prompt(topic, changes, ctx.deps.outline), steps)
+        lane = ctx.deps.live.nested_lane(ctx.tool_call_id)
+        outline = await run_planner(ctx, planner_prompt(topic, changes, ctx.deps.outline), lane)
         return to_markdown(outline)
 
     async def write_post(
@@ -146,10 +148,10 @@ def make_agent(model=None) -> Agent[TurnDeps, str]:
         outline = ctx.deps.outline if use_current_outline else None
         if outline is None:
             topic = require_topic(topic)
-        steps = ctx.deps.nested_steps.setdefault(ctx.tool_call_id, [])
+        lane = ctx.deps.live.nested_lane(ctx.tool_call_id)
         if outline is None:
-            outline = await run_planner(ctx, planner_prompt(topic, "", None), steps)
-        article = await write_article(team.sharing(ctx.usage), outline, steps)
+            outline = await run_planner(ctx, planner_prompt(topic, "", None), lane)
+        article = await write_article(team.sharing(ctx.usage), outline, lane)
         ctx.deps.warnings.extend(article.warnings)
         return article.markdown
 
@@ -175,32 +177,38 @@ def make_agent(model=None) -> Agent[TurnDeps, str]:
     return agent
 
 
-def run_turn(agent: Agent[TurnDeps, str], prompt: str, session: Session) -> Turn:
-    """Run one user turn and update `session` if it succeeds.
+def finish_steps(lane: Lane, error: str) -> list[Step]:
+    steps = dedupe_instructions(lane.snapshot())
+    for step in steps:
+        step.running = False
+        if error and step.kind == "tool" and not step.result:
+            step.result, step.failed = error, True
+    return steps
+
+
+async def run_turn_async(
+    agent: Agent[TurnDeps, str], prompt: str, session: Session, lane: Lane
+) -> Turn:
+    """Run one user turn, recording it live into `lane`; update `session` on success.
 
     Model and run failures are returned on the Turn and leave `session` as it was.
     """
     turn = Turn(prompt=prompt)
-    deps = TurnDeps(outline=session.outline)
-    name = agent.name or AGENT_NAME
+    deps = TurnDeps(outline=session.outline, live=LiveRun(agent.name or AGENT_NAME))
     start = time.perf_counter()
-    with capture_run_messages() as messages:
-        try:
-            result = agent.run_sync(prompt, message_history=session.history, deps=deps)
-        except AgentRunError as error:
-            turn.seconds = time.perf_counter() - start
-            turn.error = f"{type(error).__name__}: {error}"
-            turn.steps = steps_from_messages(
-                messages[len(session.history):], name, deps.nested_steps
-            )
-            for step in turn.steps:
-                if step.kind == "tool" and not step.result:
-                    step.result, step.failed = turn.error, True
-            return turn
+    try:
+        result = await traced_run(
+            agent, prompt, lane, history=session.history, live=deps.live, deps=deps
+        )
+    except AgentRunError as error:
+        turn.seconds = time.perf_counter() - start
+        turn.error = f"{type(error).__name__}: {error}"
+        turn.steps = finish_steps(lane, turn.error)
+        return turn
     turn.seconds = time.perf_counter() - start
     turn.output = result.output
     turn.warnings = deps.warnings
-    turn.steps = steps_from_messages(result.new_messages(), name, deps.nested_steps)
+    turn.steps = finish_steps(lane, "")
     usage = result.usage
     turn.requests = usage.requests
     turn.tool_calls = sum(step.kind in ("tool", "check") for step in turn.steps)
@@ -209,3 +217,47 @@ def run_turn(agent: Agent[TurnDeps, str], prompt: str, session: Session) -> Turn
     session.history = result.all_messages()
     session.outline = deps.outline
     return turn
+
+
+def run_turn(agent: Agent[TurnDeps, str], prompt: str, session: Session) -> Turn:
+    """Run one user turn to completion."""
+    return asyncio.run(run_turn_async(agent, prompt, session, Lane()))
+
+
+class LiveTurn:
+    """A turn running in a background thread, observable while it runs."""
+
+    def __init__(self, agent: Agent[TurnDeps, str], prompt: str, session: Session) -> None:
+        self.prompt = prompt
+        self.lane = Lane()
+        self.started = time.perf_counter()
+        self._turn: Turn | None = None
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(
+            target=self._run, args=(agent, prompt, session), daemon=True
+        )
+        self._thread.start()
+
+    def _run(self, agent, prompt, session) -> None:
+        try:
+            self._turn = asyncio.run(run_turn_async(agent, prompt, session, self.lane))
+        except BaseException as error:
+            self._error = error
+
+    @property
+    def done(self) -> bool:
+        return not self._thread.is_alive()
+
+    @property
+    def seconds(self) -> float:
+        return time.perf_counter() - self.started
+
+    def steps(self) -> list[Step]:
+        return dedupe_instructions(self.lane.snapshot())
+
+    def result(self) -> Turn:
+        """The finished Turn; re-raises anything the turn raised besides run errors."""
+        self._thread.join()
+        if self._error is not None:
+            raise self._error
+        return self._turn

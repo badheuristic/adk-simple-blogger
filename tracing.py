@@ -1,10 +1,22 @@
-"""Trace steps: a flat, UI-friendly view of what agents and checks did."""
+"""Trace steps: a flat, UI-friendly view of what agents and checks did.
+
+Work is recorded live into a tree while it runs:
+
+- `LiveRun` is one agent run. Its messages are refreshed after every model
+  request and every round of tool calls.
+- `Lane` is an ordered list of runs, plain steps (stages, checks) and sub-lanes.
+  Concurrent work gets its own sub-lane, reserved up front, so the order of
+  the trace does not depend on which task finishes first.
+
+`Lane.snapshot()` flattens the tree into steps at any moment, from any thread.
+"""
 
 import json
-from dataclasses import dataclass
+import threading
+from dataclasses import dataclass, field
 from typing import Literal
 
-from pydantic_ai import capture_run_messages
+from pydantic_ai import Agent
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -18,7 +30,11 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 
-StepKind = Literal["stage", "instructions", "prompt", "model", "tool", "check", "retry"]
+StepKind = Literal[
+    "stage", "instructions", "prompt", "model", "tool", "check", "retry", "pending"
+]
+
+LOCK = threading.RLock()
 
 
 @dataclass
@@ -30,6 +46,7 @@ class Step:
     result: str = ""
     meta: str = ""
     failed: bool = False
+    running: bool = False
 
 
 def to_json(value) -> str:
@@ -112,14 +129,70 @@ def steps_from_messages(
     return steps
 
 
-async def traced_run(agent, prompt: str, steps: list[Step], history=(), **kwargs):
-    """Run `agent` and append its trace steps, also when the run fails."""
+@dataclass
+class LiveRun:
+    agent: str
+    messages: list[ModelMessage] = field(default_factory=list)
+    waiting: bool = False
+    active: bool = True
+    nested: dict[str, "Lane"] = field(default_factory=dict)
+
+    def nested_lane(self, tool_call_id: str) -> "Lane":
+        with LOCK:
+            return self.nested.setdefault(tool_call_id, Lane())
+
+    def update(self, messages: list[ModelMessage], waiting: bool, active: bool = True) -> None:
+        with LOCK:
+            self.messages, self.waiting, self.active = list(messages), waiting, active
+
+    def snapshot(self) -> list[Step]:
+        with LOCK:
+            nested = {call_id: lane.snapshot() for call_id, lane in self.nested.items()}
+            steps = steps_from_messages(self.messages, self.agent, nested)
+            if self.active:
+                for step in steps:
+                    if step.kind == "tool" and not step.result and step.agent == self.agent:
+                        step.running = True
+            if self.waiting:
+                steps.append(Step("pending", self.agent, "Waiting for the model", running=True))
+            return steps
+
+
+class Lane:
+    def __init__(self) -> None:
+        self.items: list[Step | LiveRun | Lane] = []
+
+    def add(self, item):
+        with LOCK:
+            self.items.append(item)
+        return item
+
+    def lane(self) -> "Lane":
+        return self.add(Lane())
+
+    def snapshot(self) -> list[Step]:
+        with LOCK:
+            steps: list[Step] = []
+            for item in self.items:
+                steps.extend(item.snapshot() if not isinstance(item, Step) else [item])
+            return steps
+
+
+async def traced_run(agent, prompt: str, lane: Lane, history=(), live: LiveRun | None = None, **kwargs):
+    """Run `agent`, recording its messages into `lane` as the run progresses."""
     history = list(history)
-    with capture_run_messages() as messages:
+    live = lane.add(live or LiveRun(agent.name))
+    async with agent.iter(prompt, message_history=history, **kwargs) as run:
         try:
-            return await agent.run(prompt, message_history=history, **kwargs)
+            async for node in run:
+                messages = run.all_messages()[len(history):]
+                waiting = Agent.is_model_request_node(node)
+                if waiting and node.request not in messages:
+                    messages = [*messages, node.request]
+                live.update(messages, waiting=waiting)
         finally:
-            steps.extend(steps_from_messages(messages[len(history):], agent.name))
+            live.update(run.all_messages()[len(history):], waiting=False, active=False)
+    return run.result
 
 
 def dedupe_instructions(steps: list[Step]) -> list[Step]:
