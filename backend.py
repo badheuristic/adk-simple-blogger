@@ -2,8 +2,7 @@
 
 One agent, one tool. Each turn returns the answer plus a flat list of trace
 steps (instructions, prompt, model responses, tool calls with their results)
-that the UI renders. Later stages add more agents; every step already records
-which agent produced it.
+that the UI renders. Every step records which agent produced it.
 """
 
 import json
@@ -17,6 +16,7 @@ os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 from dotenv import load_dotenv
 from pydantic_ai import Agent
+from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
@@ -82,9 +82,9 @@ class Step:
     kind: StepKind
     agent: str
     title: str
-    body: str = ""  # Markdown text, or JSON for tool args
-    result: str = ""  # tool result (JSON), only for kind == "tool"
-    meta: str = ""  # short right-hand detail: duration, tokens
+    body: str = ""
+    result: str = ""
+    meta: str = ""
     failed: bool = False
 
 
@@ -117,7 +117,6 @@ def steps_from_messages(messages: list[ModelMessage], agent: str) -> list[Step]:
     last_instructions = None
     for message in messages:
         if isinstance(message, ModelRequest):
-            # Instructions ride on every request; show them once, or when they change.
             if message.instructions and message.instructions != last_instructions:
                 last_instructions = message.instructions
                 steps.append(
@@ -151,9 +150,7 @@ def steps_from_messages(messages: list[ModelMessage], agent: str) -> list[Step]:
             meta = " · ".join(
                 x
                 for x in (
-                    f"{message.duration.total_seconds():.1f} s"
-                    if getattr(message, "duration", None)
-                    else "",
+                    f"{message.duration.total_seconds():.1f} s" if message.duration else "",
                     f"{usage.input_tokens:,} in / {usage.output_tokens:,} out" if usage else "",
                 )
                 if x
@@ -174,12 +171,12 @@ def steps_from_messages(messages: list[ModelMessage], agent: str) -> list[Step]:
 def run_turn(
     agent: Agent, prompt: str, history: list[ModelMessage]
 ) -> tuple[Turn, list[ModelMessage]]:
-    """Run one user turn. Never raises: errors are returned on the Turn."""
+    """Run one user turn. Model and run failures are returned on the Turn."""
     turn = Turn(prompt=prompt)
     start = time.perf_counter()
     try:
         result = agent.run_sync(prompt, message_history=history)
-    except Exception as error:  # surfaced in the UI, not swallowed
+    except AgentRunError as error:
         turn.seconds = time.perf_counter() - start
         turn.error = f"{type(error).__name__}: {error}"
         turn.steps = [Step("prompt", agent.name or AGENT_NAME, "Prompt", prompt)]

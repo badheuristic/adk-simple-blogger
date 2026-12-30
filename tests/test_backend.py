@@ -1,5 +1,6 @@
 """Backend trace tests with a scripted model (no LLM calls)."""
 
+from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
@@ -45,12 +46,12 @@ def test_history_carries_into_next_turn():
     agent = backend.make_agent(FunctionModel(echo))
     _, history = backend.run_turn(agent, "first", [])
     backend.run_turn(agent, "second", history)
-    assert seen == [1, 3]  # second turn sees request, response, new request
+    assert seen == [1, 3]
 
 
 def test_errors_are_returned_not_raised():
     def boom(messages, info):
-        raise RuntimeError("model down")
+        raise ModelHTTPError(503, "scripted", body="model down")
 
     agent = backend.make_agent(FunctionModel(boom))
     turn, history = backend.run_turn(agent, "hi", [])
