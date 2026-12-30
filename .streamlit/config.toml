@@ -1,7 +1,24 @@
 [theme]
-primaryColor = "#0071E3"
 baseRadius = "0.75rem"
 showWidgetBorder = false
+
+# Separate palettes so the app follows the OS light/dark setting.
+[theme.light]
+primaryColor = "#0071E3"
+backgroundColor = "#FFFFFF"
+secondaryBackgroundColor = "#F5F5F7"
+
+[theme.light.sidebar]
+backgroundColor = "#F5F5F7"
+
+[theme.dark]
+primaryColor = "#0A84FF"
+backgroundColor = "#1C1C1E"
+secondaryBackgroundColor = "#2C2C2E"
+textColor = "#F5F5F7"
+
+[theme.dark.sidebar]
+backgroundColor = "#242426"
 
 [client]
 toolbarMode = "minimal"

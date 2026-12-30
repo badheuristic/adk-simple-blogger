@@ -7,7 +7,12 @@ import streamlit as st
 
 import backend
 
-st.set_page_config(page_title="Blogger", page_icon=":material/edit_note:", layout="wide")
+st.set_page_config(
+    page_title="Blogger",
+    page_icon=":material/edit_note:",
+    layout="centered",
+    initial_sidebar_state="expanded",
+)
 
 st.html(
     """
@@ -18,25 +23,58 @@ st.html(
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
                  "Helvetica Neue", Arial, sans-serif;
   }
-  #MainMenu, footer, [data-testid="stToolbar"], [data-testid="stDecoration"] { display: none; }
+  /* Keep the toolbar (it holds the sidebar's expand button), drop its menu. */
+  #MainMenu, footer, [data-testid="stMainMenu"], [data-testid="stToolbarActions"],
+  [data-testid="stDecoration"], [data-testid="stAppDeployButton"] { display: none; }
   header[data-testid="stHeader"] { background: transparent; }
-  .block-container { padding-top: 2rem; padding-bottom: 6rem; max-width: 1280px; }
+  .block-container { padding-top: 2.25rem; padding-bottom: 6rem; }
   h1, h2, h3 { letter-spacing: -0.02em; font-weight: 600; }
   .app-title { font-size: 1.1rem; font-weight: 600; letter-spacing: -0.01em; margin: 0; }
-  .st-key-trace_toggle [data-testid="stIconMaterial"] { font-size: 1.3rem; }
-  .trace-title { font-size: 0.95rem; font-weight: 600; margin: 0.25rem 0 0; }
-  /* Trace panel stays in view while the conversation scrolls. */
-  .st-key-trace {
-    position: sticky; top: 1rem; align-self: flex-start;
-    max-height: calc(100vh - 9rem); overflow-y: auto; padding-right: 0.25rem;
+  .muted { color: rgba(128, 128, 128, 0.95); font-size: 0.9rem; }
+
+  /* Trace sidebar: a tinted panel with a hairline edge, like a source list. */
+  [data-testid="stSidebar"] {
+    border-right: 1px solid rgba(128, 128, 128, 0.2);
+    box-shadow: 1px 0 12px rgba(0, 0, 0, 0.04);
   }
+  [data-testid="stSidebarHeader"] { padding-bottom: 0; }
+  .trace-title { font-size: 0.95rem; font-weight: 600; margin: 0; }
+
+  /* Panel toggles: same glyphs as a native sidebar button, always visible. */
+  [data-testid="stSidebarCollapseButton"] { display: block !important; visibility: visible !important; }
+  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+    [data-testid="stIconMaterial"] { font-size: 0; }
+  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"])
+    [data-testid="stIconMaterial"]::after { font-size: 1.3rem; }
+  [data-testid="stSidebarCollapseButton"] [data-testid="stIconMaterial"]::after { content: "side_navigation"; }
+  [data-testid="stExpandSidebarButton"] [data-testid="stIconMaterial"]::after { content: "crop_landscape"; }
+  :is([data-testid="stSidebarCollapseButton"], [data-testid="stExpandSidebarButton"]) {
+    border-radius: 8px;
+  }
+  :is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]) {
+    padding: 0.3rem; border-radius: 8px;
+  }
+  :is([data-testid="stSidebarCollapseButton"] button, [data-testid="stExpandSidebarButton"]):hover {
+    background: rgba(128, 128, 128, 0.14);
+  }
+
+  /* New chat: quiet filled pill that darkens on hover. */
+  .st-key-new_chat button {
+    background: rgba(128, 128, 128, 0.12); border: none; border-radius: 999px;
+    padding: 0.3rem 0.9rem; min-height: 0; transition: background 0.15s ease;
+  }
+  .st-key-new_chat button:hover:not(:disabled) { background: rgba(128, 128, 128, 0.24); color: inherit; }
+  .st-key-new_chat button:active:not(:disabled) { background: rgba(128, 128, 128, 0.32); }
+
   [data-testid="stExpander"] details {
     border-radius: 12px;
     border-color: rgba(128, 128, 128, 0.18);
   }
+  [data-testid="stSidebar"] [data-testid="stExpander"] details {
+    background: rgba(255, 255, 255, 0.04);
+  }
   [data-testid="stExpander"] summary { padding-block: 0.55rem; }
   [data-testid="stChatMessage"] { background: transparent; padding-inline: 0; }
-  .muted { color: rgba(128, 128, 128, 0.95); font-size: 0.9rem; }
 </style>
 """
 )
@@ -52,13 +90,8 @@ ICONS = {
 state = st.session_state
 state.setdefault("turns", [])  # list[backend.Turn]
 state.setdefault("history", [])  # Pydantic AI message history
-state.setdefault("show_trace", True)
 if "agent" not in state:
     state.agent = backend.make_agent()
-
-
-def toggle_trace() -> None:
-    state.show_trace = not state.show_trace
 
 
 def new_chat() -> None:
@@ -68,58 +101,42 @@ def new_chat() -> None:
 
 # ---------------------------------------------------------------- header
 
-toggle, title, actions = st.columns([0.03, 0.77, 0.2], gap="small", vertical_alignment="center")
-toggle.button(
-    "",
-    icon=":material/side_navigation:" if state.show_trace else ":material/crop_landscape:",
-    type="tertiary",
-    on_click=toggle_trace,
-    help="Hide trace" if state.show_trace else "Show trace",
-    key="trace_toggle",
-)
+title, actions = st.columns([3, 1], vertical_alignment="center")
 title.markdown(
     f'<p class="app-title">Blogger <span class="muted">· {backend.model_name()}</span></p>',
     unsafe_allow_html=True,
 )
 with actions:
-    st.button("New chat", icon=":material/add:", type="tertiary", on_click=new_chat,
-              disabled=not state.turns, width="stretch")
+    st.button("New chat", icon=":material/add:", on_click=new_chat,
+              disabled=not state.turns, key="new_chat", width="stretch")
 
 prompt = st.chat_input("Ask for a draft, or paste text to check its style")
 
-# ---------------------------------------------------------------- layout
-
-if state.show_trace:
-    trace_col, chat_col = st.columns([1, 1.6], gap="large")
-else:
-    trace_col, chat_col = None, st.container()
-
 # ---------------------------------------------------------------- conversation
 
-with chat_col:
-    if not state.turns and not prompt:
-        st.markdown(
-            '<p class="muted">Start a conversation below. The trace panel shows '
-            "each reply's model calls and tool calls.</p>",
-            unsafe_allow_html=True,
-        )
-    for turn in state.turns:
-        with st.chat_message("user", avatar=":material/person:"):
-            st.markdown(turn.prompt)
-        with st.chat_message("assistant", avatar=":material/edit_note:"):
-            if turn.error:
-                st.error(turn.error, icon=":material/error:")
-            else:
-                st.markdown(turn.output)
-    if prompt:
-        with st.chat_message("user", avatar=":material/person:"):
-            st.markdown(prompt)
-        with st.chat_message("assistant", avatar=":material/edit_note:"):
-            with st.spinner("Thinking…"):
-                turn, state.history = backend.run_turn(state.agent, prompt, state.history)
-        state.turns.append(turn)
-        state.selected_turn = len(state.turns) - 1
-        st.rerun()
+if not state.turns and not prompt:
+    st.markdown(
+        '<p class="muted">Start a conversation below. The trace panel shows '
+        "each reply's model calls and tool calls.</p>",
+        unsafe_allow_html=True,
+    )
+for turn in state.turns:
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(turn.prompt)
+    with st.chat_message("assistant", avatar=":material/edit_note:"):
+        if turn.error:
+            st.error(turn.error, icon=":material/error:")
+        else:
+            st.markdown(turn.output)
+if prompt:
+    with st.chat_message("user", avatar=":material/person:"):
+        st.markdown(prompt)
+    with st.chat_message("assistant", avatar=":material/edit_note:"):
+        with st.spinner("Thinking…"):
+            turn, state.history = backend.run_turn(state.agent, prompt, state.history)
+    state.turns.append(turn)
+    state.selected_turn = len(state.turns) - 1
+    st.rerun()
 
 # ---------------------------------------------------------------- trace
 
@@ -179,6 +196,5 @@ def render_trace() -> None:
             st.error(turn.error, icon=":material/error:")
 
 
-if trace_col is not None:
-    with trace_col, st.container(key="trace"):
-        render_trace()
+with st.sidebar:
+    render_trace()
