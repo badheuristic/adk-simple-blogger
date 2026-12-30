@@ -5,6 +5,8 @@ from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
 import backend
+from planner import MAX_OUTLINE_RETRIES
+from tests.test_planner import outline
 
 
 def scripted(messages, info):
@@ -64,3 +66,48 @@ def test_model_name_maps_gemini_to_google_provider(monkeypatch):
     assert backend.model_name() == "google:gemini-3.5-flash-lite"
     monkeypatch.setenv("MODEL", "test")
     assert backend.model_name() == "test"
+
+
+def routed(planner_outline):
+    """Blogger calls plan_outline; the Planner submits `planner_outline`."""
+
+    def model(messages, info):
+        if any(t.name == "submit_outline" for t in info.output_tools):
+            return ModelResponse(parts=[ToolCallPart("submit_outline", planner_outline)])
+        return ModelResponse(parts=[ToolCallPart("plan_outline", {"topic": "retries"})])
+
+    return FunctionModel(model)
+
+
+def test_topic_returns_planner_outline_as_reply():
+    agent = backend.make_agent(routed(outline()))
+    turn, history = backend.run_turn(agent, "Write about retries", [])
+
+    assert turn.error == ""
+    assert turn.output.startswith("# Retries That Do Not Melt Your Database\n")
+    assert turn.requests == 2
+    assert turn.tool_calls == 2
+
+
+def test_planner_steps_follow_the_plan_outline_call():
+    agent = backend.make_agent(routed(outline()))
+    turn, _ = backend.run_turn(agent, "Write about retries", [])
+
+    names = [(s.agent, s.kind, s.title) for s in turn.steps if s.kind in ("tool", "prompt")]
+    assert names == [
+        ("Blogger", "prompt", "Prompt"),
+        ("Blogger", "tool", "plan_outline"),
+        ("Planner", "prompt", "Prompt"),
+        ("Planner", "tool", "submit_outline"),
+    ]
+
+
+def test_failed_planner_reports_error_with_its_attempts():
+    agent = backend.make_agent(routed(outline(title="1. Numbered")))
+    turn, history = backend.run_turn(agent, "Write about retries", [])
+
+    assert "UnexpectedModelBehavior" in turn.error
+    assert history == []
+    planner_calls = [s for s in turn.steps if s.agent == "Planner" and s.kind == "tool"]
+    assert len(planner_calls) == MAX_OUTLINE_RETRIES + 1
+    assert all(s.failed for s in planner_calls)

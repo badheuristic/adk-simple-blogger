@@ -42,6 +42,17 @@ uv run streamlit run app.py
 It uses the Pydantic AI backend in `backend.py` and reads `MODEL` and
 `GOOGLE_API_KEY` from `.env`. Set `MODEL=test` to run it without API calls.
 
+The Blogger agent routes each message:
+
+- Text to check goes to the `check_style` tool.
+- A topic goes to the Planner (`planner.py`) through the `plan_outline`
+  output function. The Planner returns a typed `Outline`: a title, a short
+  intro, 4-6 sections with 2-3 points each, and 1-3 conclusion points.
+  Pydantic validates the counts, unnumbered headings, point length and the
+  intro. Validation errors go back to the model as retries, and after 3
+  failed retries the turn ends with an error. The validated outline is the
+  reply, so the Blogger never retypes it.
+
 ## Validation
 
 Run the tests (style gate rules and writer routing, no LLM calls) with:
