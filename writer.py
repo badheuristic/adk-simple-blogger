@@ -60,9 +60,13 @@ Rules for every part:
   per item.
 - Every prose paragraph has at least 50 words. A one-line lead-in ending in
   ":" directly before a code block or list is fine.
-- Give concrete specifics: numbers, failure cases, trade-offs, named tools or
-  APIs. When a point involves code or an API, include a short, realistic
-  snippet in a fenced code block.
+- Be concrete: failure cases, trade-offs, worked examples, and widely used
+  tools or APIs. Use a number only as an example you set up ("a bucket of 50
+  tokens") or as a fixed part of a standard (HTTP 429). Never state versions,
+  release dates, benchmark results, prices or statistics; you have no source
+  for them.
+- When a point involves code or an API, include a short, realistic snippet in
+  a fenced code block.
 - No emoji, no em dash characters, no horizontal rules, and no paragraphs
   starting with "(1)", "Step 1:" or "**1.**".
 - Never use these phrases: {", ".join(f'"{p}"' for p in AI_ISMS)}.
