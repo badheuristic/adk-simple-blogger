@@ -68,14 +68,12 @@ detect AI writing.
 ## Tests and evals
 
 ```sh
-uv run pytest                                   # scripted model, no API calls
-uv run python -m evals.run                      # 5 fixed topics, real model
-uv run python -m evals.run --judge <run id>     # rerun the Reviewer on saved articles
-uv run python -m evals.run --report             # compare every run so far
+uv run pytest                          # scripted model, no API calls
+uv run python -m evals.run             # 5 fixed topics, real model
+uv run python -m evals.run --report    # compare every run so far
 ```
 
-Each eval run appends its scores to `evals/results.jsonl` and saves the
-articles under `evals/outputs/`. Scores are requests, latency, tokens, words,
-style findings and warnings per post. The judge scores in `evals/judged.jsonl`
-come from the pipeline's own Reviewer, so they favour this pipeline's
-articles.
+Each eval run appends requests, seconds and tokens per topic to
+`evals/results.jsonl`. It saves every article as
+`evals/outputs/<topic>/<run id>-<system>.md`, so all versions of a topic sit
+side by side for reading. The `adk` files are the original ADK agent.
