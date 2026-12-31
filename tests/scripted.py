@@ -52,15 +52,17 @@ class Script:
     plan:    the Planner's outline.
     write:   (first prompt of the part, attempt) -> Writer body.
     check:   Checker prompt -> submit_coverage args.
+    review:  Reviewer prompt -> submit_review args.
     edit:    Editor prompt -> replacement paragraph.
     """
 
-    def __init__(self, blogger=None, plan=None, write=None, check=None, edit=None):
+    def __init__(self, blogger=None, plan=None, write=None, check=None, edit=None, review=None):
         self.blogger = blogger
         self.plan = plan or outline()
         self.write = write or (lambda prompt, attempt: GOOD)
         self.check = check or cover_all
         self.edit = edit or (lambda prompt: GOOD)
+        self.review = review or (lambda prompt: {"issues": []})
         self.prompts: dict[str, list[str]] = defaultdict(list)
         self.attempts: dict[str, int] = defaultdict(int)
 
@@ -78,6 +80,9 @@ class Script:
         if instructions.startswith("You check whether"):
             self.prompts["Checker"].append(latest)
             return ModelResponse(parts=[ToolCallPart("submit_coverage", self.check(latest))])
+        if instructions.startswith("You review"):
+            self.prompts["Reviewer"].append(latest)
+            return ModelResponse(parts=[ToolCallPart("submit_review", self.review(latest))])
         if instructions.startswith("You fix one paragraph"):
             self.prompts["Editor"].append(latest)
             return ModelResponse(parts=[TextPart(self.edit(latest))])

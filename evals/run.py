@@ -2,11 +2,15 @@
 
     uv run python -m evals.run                      the Pydantic AI pipeline
     PYTHONPATH=.. uv run python -m evals.run adk    the original ADK agent
+    uv run python -m evals.run --judge <run id>     review a run's saved articles
     uv run python -m evals.run --report             summarise every run so far
 
-Each run saves its articles under evals/outputs/<run id>/<system>/ so later
-scoring can reread them. Every number here is computed from the article and the
-usage counters; nothing is judged by a model.
+Each run saves its articles under evals/outputs/<run id>/<system>/. Most
+numbers are computed from the article and the usage counters. The one
+exception is `--judge`: it runs the pipeline's own Reviewer over the saved
+articles of any system and records the issues it finds in judged.jsonl. That
+Reviewer already edited the Pydantic articles, so it is a biased judge of
+them; compare runs of the same system over time more than systems.
 """
 
 import argparse
@@ -27,6 +31,7 @@ from style_gate import check_style
 
 ROOT = Path(__file__).parent
 RESULTS = ROOT / "results.jsonl"
+JUDGED = ROOT / "judged.jsonl"
 OUTPUTS = ROOT / "outputs"
 
 TOPICS = [
@@ -52,6 +57,7 @@ class Result:
     sections: int = 0
     code_blocks: int = 0
     style_findings: int = 0
+    review_issues: int = 0
     warnings: list[str] = field(default_factory=list)
 
 
@@ -81,6 +87,11 @@ def run_pydantic(topic: str) -> tuple[Result, str]:
         input_tokens=turn.input_tokens,
         output_tokens=turn.output_tokens,
         warnings=turn.warnings,
+        review_issues=sum(
+            len(json.loads(step.result))
+            for step in turn.steps
+            if step.agent == "Reviewer" and step.title == "review" and not step.failed
+        ),
     )
     return score(result, turn.output), turn.output
 
@@ -187,8 +198,62 @@ def run(system: str, topics: list[str]) -> None:
     report(run_id)
 
 
+def split_parts(article: str):
+    from checker import CheckedPart
+
+    chunks = re.split(r"^## (.+)$", article, flags=re.M)
+    opening = re.sub(r"^# .*$", "", chunks[0], count=1, flags=re.M).strip()
+    parts = [CheckedPart("Opening", opening, [])]
+    for heading, body in zip(chunks[1::2], chunks[2::2]):
+        parts.append(CheckedPart(heading.strip(), body.strip(), []))
+    return parts
+
+
+async def judge_article(reviewer, article: str) -> list[dict]:
+    from reviewer import ReviewInput, review_prompt
+
+    review = ReviewInput(split_parts(article))
+    result = await reviewer.run(review_prompt(review), deps=review)
+    return [issue.model_dump() for issue in result.output.issues]
+
+
+def judge(run_id: str) -> None:
+    from backend import model_name
+    from reviewer import make_reviewer
+    from pydantic_ai.exceptions import UnexpectedModelBehavior
+
+    reviewer = make_reviewer(model_name())
+    for path in sorted((OUTPUTS / run_id).glob("*/*.md")):
+        article = path.read_text().split("\n## Alternate titles")[0].strip()
+        if not article.startswith("# "):
+            continue
+        try:
+            issues = asyncio.run(judge_article(reviewer, article))
+        except UnexpectedModelBehavior as error:
+            print(f"{path.parent.name:9} {path.stem:48} could not judge: {error}")
+            continue
+        row = {"run": run_id, "system": path.parent.name, "topic": path.stem, "issues": issues}
+        with JUDGED.open("a") as file:
+            file.write(json.dumps(row) + "\n")
+        kinds = ", ".join(sorted({i["kind"] for i in issues})) or "none"
+        print(f"{path.parent.name:9} {path.stem:48} {len(issues)} issues ({kinds})")
+
+
+def judged_counts() -> dict:
+    counts = defaultdict(list)
+    if JUDGED.exists():
+        for line in JUDGED.read_text().splitlines():
+            row = json.loads(line)
+            counts[(row["run"], row["system"])].append(len(row["issues"]))
+    return counts
+
+
 def mean(rows: list[dict], value) -> float:
     return sum(value(r) for r in rows) / len(rows)
+
+
+def judge_column(counts: list[int] | None) -> str:
+    return f"{sum(counts) / len(counts):5.1f}" if counts else f"{'-':>5}"
 
 
 def report(only_run: str | None = None) -> None:
@@ -197,9 +262,10 @@ def report(only_run: str | None = None) -> None:
     for row in rows:
         if only_run is None or row["run"] == only_run:
             groups[(row["run"], row["system"], row["commit"])].append(row)
+    judged = judged_counts()
     print(
         f"\n{'run':24} {'system':9} {'commit':14} {'ok':>5} {'req':>5} {'sec':>6} "
-        f"{'tokens':>8} {'words':>6} {'style':>5} {'warn':>5}"
+        f"{'tokens':>8} {'words':>6} {'style':>5} {'warn':>5} {'fixed':>5} {'judge':>5}"
     )
     for (run_id, system, sha), group in groups.items():
         n = len(group)
@@ -210,7 +276,9 @@ def report(only_run: str | None = None) -> None:
             f"{mean(group, lambda r: r['seconds']):6.1f} {tokens:8.0f} "
             f"{mean(group, lambda r: r['words']):6.0f} "
             f"{mean(group, lambda r: r['style_findings']):5.1f} "
-            f"{mean(group, lambda r: len(r['warnings'])):5.1f}"
+            f"{mean(group, lambda r: len(r['warnings'])):5.1f} "
+            f"{mean(group, lambda r: r.get('review_issues', 0)):5.1f} "
+            f"{judge_column(judged.get((run_id, system)))}"
         )
 
 
@@ -219,9 +287,12 @@ def main() -> None:
     parser.add_argument("system", nargs="?", default="pydantic", choices=SYSTEMS)
     parser.add_argument("--topics", type=int, default=len(TOPICS))
     parser.add_argument("--report", action="store_true")
+    parser.add_argument("--judge", metavar="RUN")
     args = parser.parse_args()
     if args.report:
         report()
+    elif args.judge:
+        judge(args.judge)
     else:
         run(args.system, TOPICS[: args.topics])
 

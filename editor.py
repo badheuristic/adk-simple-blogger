@@ -1,4 +1,4 @@
-"""Paragraph editor: fixes style findings one paragraph at a time.
+"""Paragraph editor: fixes style and review findings one paragraph at a time.
 
 Python splits a part into blocks the same way the style gate does, sends only
 the flagged block (with its neighbours as context) to the Editor, and puts
@@ -15,9 +15,9 @@ from style_gate import StyleFinding
 FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
 INSTRUCTIONS = """
-You fix one paragraph of a technical blog post so it passes the style gate.
-You get the paragraph, its findings, and the text before and after it for
-context. Fix each finding by its rule:
+You fix one paragraph of a technical blog post. You get the paragraph, its
+findings from the style gate or the reviewer, and the text before and after
+it for context. Fix each finding by its rule:
 
 CASE short_paragraph: expand the paragraph to at least 50 words with
   specifics that follow from the context (a worked example, a failure case,
@@ -28,9 +28,17 @@ CASE heading: turn the heading into a sentence that opens the paragraph.
 CASE horizontal_rule: remove it.
 CASE em_dash, emoji, ai_ism, numbered_paragraph, numbered_heading: change
   only the words the finding points at.
+CASE repeated: another part already explains this. Keep only what this
+  paragraph adds, point back to the earlier explanation in a few words, and
+  keep a prose paragraph at least 50 words.
+CASE contradicts: change the quoted sentence so it agrees with what the
+  finding says the other part or the code does.
+CASE unsupported: remove the quoted claim or make it general. Never invent a
+  replacement number, version or name.
 
 Rules for every case:
-- Keep every fact, number, name and code identifier the paragraph already has.
+- Keep every fact, number, name and code identifier the paragraph already
+  has, except what a finding asks you to change.
 - Add no claims the context does not support.
 - Output only the replacement text: no headings, no notes, no code fence
   around it.

@@ -73,13 +73,14 @@ def test_clean_parts_pass_with_one_draft_and_one_check():
     assert article.warnings == []
     assert all(s.meta == "passed" for s in stages(steps).values())
     assert len(script.prompts["Writer"]) == 6 and len(script.prompts["Checker"]) == 1
+    assert len(script.prompts["Reviewer"]) == 1
     assert script.prompts["Editor"] == []
 
 
 def test_instructions_are_shown_once_per_agent():
     _, steps = run(Script())
     shown = [s.agent for s in steps if s.kind == "instructions"]
-    assert shown == ["Writer", "Checker"]
+    assert shown == ["Writer", "Reviewer", "Checker"]
 
 
 def test_one_check_covers_every_part_with_its_own_points():
@@ -210,3 +211,63 @@ def test_checker_that_never_answers_validly_is_reported_not_fatal():
 
     article, _ = run(Script(check=check))
     assert article.warnings == ["Coverage could not be verified"]
+
+
+def issue(kind, part, quote, reason="Section A already explains this."):
+    return {"kind": kind, "part": part, "quote": quote, "reason": reason}
+
+
+def test_review_issues_send_only_the_quoted_paragraph_to_the_editor():
+    flagged = f"{GOOD}\n\n{OTHER}"
+    fixed = " ".join(["fixed"] * 55)
+
+    def write(prompt, attempt):
+        return flagged if is_part(prompt, "Section B") else GOOD
+
+    script = Script(
+        write=write,
+        review=lambda prompt: {"issues": [issue("repeated", 3, "other other other")]},
+        edit=lambda prompt: fixed,
+    )
+    article, steps = run(script)
+
+    assert len(script.prompts["Editor"]) == 1
+    editor_prompt = script.prompts["Editor"][0]
+    assert f"Paragraph to fix:\n{OTHER}\n" in editor_prompt
+    assert '- repeated: "other other other" (Section A already explains this.)' in editor_prompt
+    assert f"## Section B\n\n{GOOD}\n\n{fixed}\n" in article.markdown
+    assert [i.kind for i in article.issues] == ["repeated"]
+    assert stages(steps)["Section B · 1 review issue"].meta == "fixed"
+    checked, _ = checklist(script.prompts["Checker"][0])
+    assert fixed in checked[2]
+
+
+def test_review_quotes_must_be_prose_of_the_named_part():
+    code = "Here is the call:\n\n```python\nretry(other)\n```"
+    calls = []
+
+    def review(prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return {"issues": [issue("contradicts", 2, "retry(other)"), issue("unsupported", 9, "x")]}
+        return {"issues": []}
+
+    def write(prompt, attempt):
+        return f"{GOOD}\n\n{code}" if is_part(prompt, "Section A") else GOOD
+
+    script = Script(write=write, review=review)
+    article, steps = run(script)
+
+    assert article.warnings == []
+    retried = [s for s in steps if s.title == "submit_review" and s.failed]
+    assert len(retried) == 1
+    assert "issue 1: the quote is not a prose sentence of Part 2" in retried[0].result
+    assert "issue 2: there is no Part 9" in retried[0].result
+    assert script.prompts["Editor"] == []
+
+
+def test_reviewer_that_never_answers_validly_is_reported_not_fatal():
+    script = Script(review=lambda prompt: {"issues": [issue("repeated", 1, "not in the text")]})
+    article, _ = run(script)
+    assert article.warnings == ["Review could not be completed"]
+    assert script.prompts["Editor"] == []

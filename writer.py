@@ -5,7 +5,10 @@ Python adds the title and headings.
 1. Draft: every part is written concurrently from the plan and its points.
 2. Style: the style gate checks each part. Each flagged paragraph alone goes
    to the Editor and is replaced, up to MAX_STYLE_ROUNDS times.
-3. Coverage: one Checker call confirms every point of every part with a quoted
+3. Review: one Reviewer call reads the whole article for repetition and
+   contradictions between parts and for claims it cannot back up. Each
+   quoted paragraph goes to the Editor, then through the style gate again.
+4. Coverage: one Checker call confirms every point of every part with a quoted
    sentence from that part. Parts with missing points are rewritten from their
    current text and style-checked again, up to MAX_CONTENT_ROUNDS times.
 
@@ -23,6 +26,7 @@ from pydantic_ai.usage import RunUsage, UsageLimits
 from checker import CheckedPart, CoverageInput, checklist_prompt, make_checker
 from editor import edit_prompt, findings_by_block, make_editor, split_blocks
 from planner import Outline, to_markdown
+from reviewer import Issue, ReviewInput, make_reviewer, quoted_block, review_prompt
 from style_gate import AI_ISMS, StyleFinding, check_style
 from tracing import Lane, Step, to_json, traced_run
 
@@ -81,6 +85,7 @@ class Team:
     writer: Agent
     checker: Agent
     editor: Agent
+    reviewer: Agent
     usage: RunUsage = field(default_factory=RunUsage)
 
     def sharing(self, usage: RunUsage) -> "Team":
@@ -124,6 +129,7 @@ class PartResult:
 class Article:
     markdown: str
     warnings: list[str]
+    issues: list[Issue] = field(default_factory=list)
 
 
 def parts_of(outline: Outline) -> list[Part]:
@@ -214,6 +220,49 @@ async def check_coverage(team: Team, results: list[PartResult], lane: Lane):
     return missing
 
 
+async def review_article(team: Team, results: list[PartResult], lane: Lane):
+    """The Reviewer's issues, or None when it could not give a valid answer."""
+    review = ReviewInput([CheckedPart(r.part.label, r.body, r.part.points) for r in results])
+    try:
+        result = await team.run(team.reviewer, review_prompt(review), lane, deps=review)
+    except UnexpectedModelBehavior as error:
+        lane.add(
+            Step("check", "Reviewer", "review", result=str(error), meta="unverified", failed=True)
+        )
+        return None
+    issues = result.output.issues
+    lane.add(
+        Step(
+            "check",
+            "Reviewer",
+            "review",
+            result=to_json([i.model_dump() for i in issues]),
+            meta=plural(len(issues), "issue") if issues else "no issues",
+            failed=bool(issues),
+        )
+    )
+    return issues
+
+
+async def fix_issues(team: Team, result: PartResult, issues: list[Issue], lane: Lane) -> PartResult:
+    stage = lane.add(
+        Step("stage", "Editor", f"{result.part.label} · {plural(len(issues), 'review issue')}", running=True)
+    )
+    blocks = split_blocks(result.body)
+    targets: dict[int, list[StyleFinding]] = {}
+    for issue in issues:
+        index = quoted_block(result.body, issue.quote)
+        finding = StyleFinding(issue.kind, blocks[index][0], f'"{issue.quote}" ({issue.reason})')
+        targets.setdefault(index, []).append(finding)
+    body = await edit_blocks(team, result.body, targets, lane)
+    body, findings = await fix_style(team, body, lane)
+    fixed = replace(result, body=body, findings=findings)
+    stage.failed = bool(fixed.problems)
+    stage.meta = " · ".join(fixed.problems) or "fixed"
+    stage.running = False
+    return fixed
+
+
 def gate(body: str, lane: Lane) -> list[StyleFinding]:
     findings = findings_for(body)
     lane.add(
@@ -234,26 +283,29 @@ async def edit_block(team: Team, blocks, index: int, findings, lane: Lane) -> st
     return result.output
 
 
-async def fix_style(team: Team, body: str, lane: Lane) -> tuple[str, list[StyleFinding], bool]:
+async def edit_blocks(team: Team, body: str, targets: dict, lane: Lane) -> str:
+    """Replace each block index in `targets` with the Editor's fix for its findings."""
+    blocks = split_blocks(body)
+    ordered = sorted(targets.items())
+    edit_lanes = [lane.lane() for _ in ordered]
+    replacements = await gather_all(
+        edit_block(team, blocks, index, findings, edit_lanes[n])
+        for n, (index, findings) in enumerate(ordered)
+    )
+    texts = [text for _, text in blocks]
+    for (index, _), replacement in zip(ordered, replacements):
+        texts[index] = replacement
+    return "\n\n".join(texts)
+
+
+async def fix_style(team: Team, body: str, lane: Lane) -> tuple[str, list[StyleFinding]]:
     findings = gate(body, lane)
-    edited = False
     for _ in range(MAX_STYLE_ROUNDS):
         if not findings:
             break
-        blocks = split_blocks(body)
-        targets = sorted(findings_by_block(blocks, findings).items())
-        edit_lanes = [lane.lane() for _ in targets]
-        replacements = await gather_all(
-            edit_block(team, blocks, index, block_findings, edit_lanes[n])
-            for n, (index, block_findings) in enumerate(targets)
-        )
-        texts = [text for _, text in blocks]
-        for (index, _), replacement in zip(targets, replacements):
-            texts[index] = replacement
-        body = "\n\n".join(texts)
-        edited = True
+        body = await edit_blocks(team, body, findings_by_block(split_blocks(body), findings), lane)
         findings = gate(body, lane)
-    return body, findings, edited
+    return body, findings
 
 
 async def write_part(
@@ -273,7 +325,7 @@ async def write_part(
         prompt = repair_brief(outline, parts, index, current.body, missing)
     stage = lane.add(Step("stage", "Writer", title, running=True))
     result = await team.run(team.writer, prompt, lane)
-    body, findings, _ = await fix_style(team, result.output.strip(), lane)
+    body, findings = await fix_style(team, result.output.strip(), lane)
     outcome = PartResult(part, body, findings)
     stage.failed = bool(outcome.problems)
     stage.meta = " · ".join(outcome.problems) or "passed"
@@ -301,10 +353,22 @@ async def write_parts(team: Team, outline: Outline, lane: Lane, jobs: dict[int, 
 
 
 async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
-    """Write every part, then check coverage once for the whole article."""
+    """Write every part, review the whole article once, then check coverage once."""
     parts = parts_of(outline)
     written = await write_parts(team, outline, lane, {i: () for i in range(len(parts))})
     results = [written[i] for i in range(len(parts))]
+
+    issues = await review_article(team, results, lane)
+    by_part: dict[int, list[Issue]] = {}
+    for issue in issues or []:
+        by_part.setdefault(issue.part - 1, []).append(issue)
+    lanes = {index: lane.lane() for index in by_part}
+    fixed = await gather_all(
+        fix_issues(team, results[index], found, lanes[index]) for index, found in by_part.items()
+    )
+    for index, result in zip(by_part, fixed):
+        results[index] = result
+
     missing = await check_coverage(team, results, lane)
     for _ in range(MAX_CONTENT_ROUNDS):
         if not missing or not any(missing):
@@ -317,9 +381,11 @@ async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
     for result, points in zip(results, missing or [[] for _ in results]):
         result.missing = points
     warnings = [f"{r.part.label}: {', '.join(r.problems)}" for r in results if r.problems]
+    if issues is None:
+        warnings.append("Review could not be completed")
     if missing is None:
         warnings.append("Coverage could not be verified")
-    return Article(assemble(outline, results), warnings)
+    return Article(assemble(outline, results), warnings, issues or [])
 
 
 def make_writer(model) -> Agent[None, str]:
@@ -327,4 +393,4 @@ def make_writer(model) -> Agent[None, str]:
 
 
 def make_team(model) -> Team:
-    return Team(make_writer(model), make_checker(model), make_editor(model))
+    return Team(make_writer(model), make_checker(model), make_editor(model), make_reviewer(model))
