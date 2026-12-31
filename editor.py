@@ -20,8 +20,8 @@ You get the paragraph, its findings, and the text before and after it for
 context. Fix each finding by its rule:
 
 CASE short_paragraph: expand the paragraph to at least 50 words with
-  specifics that follow from the context (a number, a failure case, a
-  trade-off), or turn a one-line lead-in into a sentence ending in ":".
+  specifics that follow from the context (a worked example, a failure case,
+  a trade-off), or turn a one-line lead-in into a sentence ending in ":".
 CASE long_list_item: rewrite the item in at most 30 words, or turn the whole
   list into a prose paragraph.
 CASE heading: turn the heading into a sentence that opens the paragraph.
