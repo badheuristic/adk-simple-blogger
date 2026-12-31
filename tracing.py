@@ -148,6 +148,12 @@ class LiveRun:
         with LOCK:
             self.messages, self.waiting, self.active = list(messages), waiting, active
 
+    def responses(self) -> list[ModelResponse]:
+        """Every model response of this run and of the work its tool calls ran."""
+        with LOCK:
+            own = [m for m in self.messages if isinstance(m, ModelResponse)]
+            return own + [r for lane in self.nested.values() for r in lane.responses()]
+
     def snapshot(self) -> list[Step]:
         with LOCK:
             nested = {call_id: lane.snapshot() for call_id, lane in self.nested.items()}
@@ -172,6 +178,10 @@ class Lane:
 
     def lane(self) -> "Lane":
         return self.add(Lane())
+
+    def responses(self) -> list[ModelResponse]:
+        with LOCK:
+            return [r for item in self.items if not isinstance(item, Step) for r in item.responses()]
 
     def snapshot(self) -> list[Step]:
         with LOCK:

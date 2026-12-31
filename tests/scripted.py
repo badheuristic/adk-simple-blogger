@@ -82,8 +82,8 @@ class Script:
         self.prompts: dict[str, list[str]] = defaultdict(list)
         self.attempts: dict[str, int] = defaultdict(int)
 
-    def model(self) -> FunctionModel:
-        return FunctionModel(self)
+    def model(self, name: str | None = None) -> FunctionModel:
+        return FunctionModel(self, model_name=name)
 
     def __call__(self, messages, info):
         instructions = messages[-1].instructions or ""

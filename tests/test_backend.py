@@ -198,3 +198,17 @@ def test_gemini_retries_rate_limits(monkeypatch):
     result = Agent(model).run_sync("hi")
 
     assert result.output == "hello" and statuses == [429, 200]
+
+
+def test_usage_is_split_by_model():
+    script = Script(blogger=("write_post", {"topic": "retries", "use_current_outline": False}))
+    writer = Script()
+    agent = backend.make_agent(script.model("small"), writer_model=writer.model("large"))
+    turn = backend.run_turn(agent, "Write it", backend.Session())
+
+    by_model = turn.usage_by_model
+    assert by_model["large"]["requests"] == 1
+    assert by_model["small"]["requests"] == turn.requests - 1
+    assert sum(m["requests"] for m in by_model.values()) == turn.requests
+    assert sum(m["input_tokens"] for m in by_model.values()) == turn.input_tokens
+    assert sum(m["output_tokens"] for m in by_model.values()) == turn.output_tokens

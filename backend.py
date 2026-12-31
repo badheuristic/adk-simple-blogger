@@ -126,6 +126,7 @@ class Turn:
     tool_calls: int = 0
     input_tokens: int = 0
     output_tokens: int = 0
+    usage_by_model: dict[str, dict[str, int]] = field(default_factory=dict)
     error: str = ""
 
 
@@ -201,6 +202,19 @@ def make_agent(model=None, writer_model=None) -> Agent[TurnDeps, str]:
     return agent
 
 
+def usage_by_model(lane: Lane) -> dict[str, dict[str, int]]:
+    """Requests and tokens per model name, over every model response in `lane`."""
+    totals: dict[str, dict[str, int]] = {}
+    for response in lane.responses():
+        total = totals.setdefault(
+            response.model_name or "unknown", {"requests": 0, "input_tokens": 0, "output_tokens": 0}
+        )
+        total["requests"] += 1
+        total["input_tokens"] += response.usage.input_tokens or 0
+        total["output_tokens"] += response.usage.output_tokens or 0
+    return totals
+
+
 def finish_steps(lane: Lane, error: str) -> list[Step]:
     steps = dedupe_instructions(lane.snapshot())
     for step in steps:
@@ -238,6 +252,7 @@ async def run_turn_async(
     turn.tool_calls = sum(step.kind in ("tool", "check") for step in turn.steps)
     turn.input_tokens = usage.input_tokens or 0
     turn.output_tokens = usage.output_tokens or 0
+    turn.usage_by_model = usage_by_model(lane)
     session.history = result.all_messages()
     session.outline = deps.outline
     return turn

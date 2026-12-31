@@ -56,6 +56,7 @@ class Result:
     requests: int
     input_tokens: int
     output_tokens: int
+    usage_by_model: dict
 
 
 def slug(topic: str) -> str:
@@ -77,6 +78,7 @@ def run_topic(topic: str) -> tuple[Result, str, str]:
         requests=turn.requests,
         input_tokens=turn.input_tokens,
         output_tokens=turn.output_tokens,
+        usage_by_model=turn.usage_by_model,
     )
     outline = to_markdown(session.outline) if session.outline else ""
     return result, turn.output or turn.error, outline
