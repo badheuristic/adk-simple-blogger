@@ -1,82 +1,81 @@
 # Blogger agent
 
-This Google ADK app creates an outline and a technical blog article. The root
-agent calls a planner tool followed by a writer tool.
+A Pydantic AI agent that plans and writes technical blog posts, with a
+Streamlit chat UI that shows a live trace of every model call, tool call and
+check. It replaced an earlier Google ADK version. Its eval results are kept in
+`evals/` for comparison.
 
-## Workflow
-
-- The planner creates an outline. An outline checker verifies the title,
-  introduction, 4-6 sections with 2-3 bullets each, and conclusion. Failed
-  reviews return specific feedback to the planner.
-- The writer workflow drafts and humanizes the article, then runs semantic
-  review and deterministic style checks. Semantic findings route back to the
-  drafter for content gaps or to the humanizer for meaning drift. Style
-  findings go to the humanizer for targeted corrections.
-- Every changed article goes through semantic review and the style gate again.
-  The workflow allows at most three repair attempts and explicitly returns a
-  failure result if the article still does not pass.
-
-## Deterministic style checks
-
-The style gate is implemented in `style_gate.py` and always runs as plain
-Python inside the writer workflow. It rejects emoji, em dashes, Markdown
-horizontal rules, numbered headings and numbered prose paragraphs, list items
-over 30 words, curated AI-ism phrases, and prose paragraphs shorter than 50
-words. Headings, lists, quotes, tables, fenced code blocks, and one-line
-lead-ins ending in ":" before code or a list are excluded from the
-paragraph-length check.
-
-The curated phrase list is intentionally visible and should be adjusted with
-tests as false positives or additional patterns are identified. These checks
-flag known patterns; they do not determine whether text was written by AI.
-
-## Streamlit UI
-
-A chat UI with a per-turn trace (instructions, prompt, each model response with
-timing and tokens, and every tool call with its arguments and result):
+## Running it
 
 ```sh
 uv run streamlit run app.py
 ```
 
-It uses the Pydantic AI backend in `backend.py` and reads `MODEL` and
-`GOOGLE_API_KEY` from `.env`. Set `MODEL=test` to run it without API calls.
+It reads `MODEL` and `GOOGLE_API_KEY` from `.env`. Set `MODEL=test` to run the
+UI without API calls. Gemini requests are retried with backoff on rate limits
+and server errors.
 
-The Blogger agent routes each message:
+## How a message is handled
 
-- Text to check goes to the `check_style` tool.
-- A topic goes to the Planner (`planner.py`) through the `plan_outline`
-  output function. The Planner returns a typed `Outline`: a title, a short
-  intro, 4-6 sections with 2-3 points each, and 1-3 conclusion points.
-  Pydantic validates the counts, unnumbered headings, point length and the
-  intro. Validation errors go back to the model as retries, and after 3
-  failed retries the turn ends with an error. The validated outline is the
-  reply, so the Blogger never retypes it.
-- A request for a full post goes to `write_post`, a fixed Python pipeline:
-  the Planner (or the current outline, for "write it"), then the Writer
-  (`writer.py`), which handles the opening, each section and the conclusion
-  as separate, concurrent parts that each see the whole plan. Python adds the
-  title and headings. Each part goes through:
-  1. Draft: the Writer writes the part.
-  2. Coverage: the Checker (`checker.py`) answers a fixed checklist of the
-     part's points, quoting the sentence that covers each one. Python rejects
-     answers whose quote is not in the text. Missing points go back to the
-     Writer, up to 2 times.
-  3. Style: the style gate checks the part. Each flagged paragraph alone,
-     with its neighbours as context, goes to the Editor (`editor.py`) and is
-     replaced, up to 2 rounds. Unflagged paragraphs are never rewritten.
-  4. Recheck: if the Editor changed anything, the Checker runs again.
+The Blogger agent (`backend.py`) only routes. It never writes outlines or
+articles itself.
 
-  Anything still wrong is shown as a warning above the reply, and the trace
-  shows every draft, check and edit.
+- **Text to check:** the Blogger calls the `check_style` tool, then explains
+  each finding and suggests a fix.
+- **A topic, or a change to the outline:** `plan_outline` runs the Planner
+  (`planner.py`), which returns a typed `Outline`. It has a title, an intro,
+  4-6 sections of 2-3 points, and 1-3 conclusion points. Pydantic validates
+  the counts, the point lengths and that headings are unnumbered. Validation
+  errors go back to the model, up to 3 retries. The outline is the reply
+  as-is.
+- **A full post:** `write_post` runs a fixed Python pipeline (`writer.py`) on
+  a new outline, or on the current one for "write it":
+  1. **Draft:** the opening, every section and the conclusion are written at
+     the same time. Each Writer sees the whole plan and its own points.
+     Python adds the title and headings.
+  2. **Style:** the style gate checks each part. Each flagged paragraph goes
+     alone to the Editor (`editor.py`), with its neighbours as context, up to
+     2 rounds. Paragraphs without findings are never rewritten.
+  3. **Review:** one Reviewer call (`reviewer.py`) reads the whole article. It
+     looks for repetition and contradictions between parts, and for claims a
+     model cannot back up. Each issue quotes a prose sentence, and Python
+     checks that the sentence exists. Only the quoted paragraph is edited.
+  4. **Coverage:** one Checker call (`checker.py`) confirms every point of
+     every part by quoting a sentence from that part, and Python checks the
+     quotes. A part with missing points is rewritten from its current text,
+     up to 2 rounds.
+
+  Anything still wrong appears as a warning above the reply.
+- **Anything else:** the Blogger answers directly.
 
 The current outline carries over between turns, so "write it" or "add a
-section on X" works on the outline you just reviewed.
+section on X" works on the outline you just saw.
 
-## Validation
+## Style gate
 
-Run the tests (style gate rules and writer routing, no LLM calls) with:
+`style_gate.py` is plain Python. It rejects:
+
+- emoji, em dashes and horizontal rules;
+- numbered headings and numbered prose paragraphs;
+- list items over 30 words;
+- a curated list of AI-isms;
+- prose paragraphs under 50 words.
+
+The 50-word rule skips headings, lists, quotes, tables, code blocks and
+one-line lead-ins ending in ":". These rules flag known patterns; they do not
+detect AI writing.
+
+## Tests and evals
 
 ```sh
-uv run pytest
+uv run pytest                                   # scripted model, no API calls
+uv run python -m evals.run                      # 5 fixed topics, real model
+uv run python -m evals.run --judge <run id>     # rerun the Reviewer on saved articles
+uv run python -m evals.run --report             # compare every run so far
 ```
+
+Each eval run appends its scores to `evals/results.jsonl` and saves the
+articles under `evals/outputs/`. Scores are requests, latency, tokens, words,
+style findings and warnings per post. The judge scores in `evals/judged.jsonl`
+come from the pipeline's own Reviewer, so they favour this pipeline's
+articles.
