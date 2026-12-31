@@ -65,6 +65,11 @@ export default function ({ parentElement, data }) {
 )
 
 
+def model_label() -> str:
+    model, writer = backend.model_name(), backend.model_name("WRITER_MODEL")
+    return model if writer == model else f"{model} · writer {writer}"
+
+
 def new_chat() -> None:
     st.session_state.turns = []
     st.session_state.session = backend.Session()
@@ -80,7 +85,7 @@ def turn_label(turns: list[backend.Turn], index: int) -> str:
 def render_header(has_turns: bool) -> None:
     title, actions = st.columns([3, 1], vertical_alignment="center")
     title.markdown(
-        f'<p class="app-title">Blogger <span class="muted">· {backend.model_name()}</span></p>',
+        f'<p class="app-title">Blogger <span class="muted">· {model_label()}</span></p>',
         unsafe_allow_html=True,
     )
     with actions, st.container(horizontal=True, horizontal_alignment="right"):

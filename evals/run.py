@@ -28,6 +28,10 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from dotenv import load_dotenv
+
+load_dotenv()
+
 ROOT = Path(__file__).parent
 RESULTS = ROOT / "results.jsonl"
 OUTPUTS = ROOT / "outputs"
@@ -94,6 +98,7 @@ def run(topics: list[str]) -> None:
         "date": now.isoformat(timespec="seconds"),
         "commit": commit(),
         "model": os.getenv("MODEL", ""),
+        "writer_model": os.getenv("WRITER_MODEL") or os.getenv("MODEL", ""),
     }
     for topic in topics:
         result, output, outline = run_topic(topic)
@@ -122,14 +127,15 @@ def report(only_run: str | None = None) -> None:
     for line in RESULTS.read_text().splitlines():
         row = json.loads(line)
         if only_run is None or row["run"] == only_run:
-            groups[(row["run"], row["system"], row["commit"])].append(row)
+            writer = row.get("writer_model") or row["model"] or "-"
+            groups[(row["run"], row["system"], row["commit"], writer)].append(row)
     print(
-        f"\n{'run':24} {'system':9} {'commit':14} {'ok':>5} {'req':>5} {'sec':>6} "
+        f"\n{'run':24} {'system':12} {'commit':14} {'writer':22} {'ok':>5} {'req':>5} {'sec':>6} "
         f"{'in tok':>8} {'out tok':>8}"
     )
-    for (run_id, system, sha), rows in groups.items():
+    for (run_id, system, sha, writer), rows in groups.items():
         print(
-            f"{run_id:24} {system:9} {sha:14} {sum(r['ok'] for r in rows):>2}/{len(rows):<2} "
+            f"{run_id:24} {system:12} {sha:14} {writer:22} {sum(r['ok'] for r in rows):>2}/{len(rows):<2} "
             f"{mean(rows, 'requests'):5.1f} {mean(rows, 'seconds'):6.1f} "
             f"{mean(rows, 'input_tokens'):8.0f} {mean(rows, 'output_tokens'):8.0f}"
         )

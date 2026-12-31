@@ -67,9 +67,12 @@ CASE 5: anything else (a question about writing, a greeting).
 """
 
 
-def model_name() -> str:
-    """MODEL from the environment, with Gemini names mapped to their provider."""
-    name = os.getenv("MODEL", "gemini-flash-latest")
+def model_name(variable: str = "MODEL") -> str:
+    """A model from the environment, with Gemini names mapped to their provider.
+
+    WRITER_MODEL, when set, is the model that drafts the article; it falls back to MODEL.
+    """
+    name = os.getenv(variable) or os.getenv("MODEL", "gemini-flash-latest")
     if name == "test" or ":" in name:
         return name
     return f"google:{name}"
@@ -78,9 +81,11 @@ def model_name() -> str:
 RETRY = HttpRetryOptions(attempts=5, initial_delay=2.0, max_delay=30.0)
 
 
-def make_model(retry: HttpRetryOptions = RETRY, http_client=None) -> Model | str:
+def make_model(
+    retry: HttpRetryOptions = RETRY, http_client=None, variable: str = "MODEL"
+) -> Model | str:
     """The configured model; Gemini retries rate limits and server errors with backoff."""
-    name = model_name()
+    name = model_name(variable)
     if not name.startswith("google:"):
         return name
     provider = GoogleProvider(retry_options=retry, http_client=http_client)
@@ -140,10 +145,11 @@ def require_topic(topic: str) -> str:
     return topic
 
 
-def make_agent(model=None) -> Agent[TurnDeps, str]:
+def make_agent(model=None, writer_model=None) -> Agent[TurnDeps, str]:
+    writer_model = writer_model or model or make_model(variable="WRITER_MODEL")
     model = model or make_model()
     planner = make_planner(model)
-    team = make_team(model)
+    team = make_team(model, writer_model)
 
     async def run_planner(ctx: RunContext[TurnDeps], prompt: str, lane: Lane) -> Outline:
         result = await traced_run(

@@ -373,3 +373,14 @@ def test_reviewer_that_never_answers_validly_is_reported_not_fatal():
     result, _ = run(script)
     assert result.warnings == ["Review could not be completed"]
     assert script.prompts["Editor"] == []
+
+
+def test_the_writer_can_use_its_own_model():
+    rest, writer = Script(), Script()
+    team = make_team(rest.model(), writer.model())
+    result = asyncio.run(write_article(team, PLAN, Lane()))
+
+    assert result.warnings == []
+    assert len(writer.prompts["Writer"]) == 1 and rest.prompts["Writer"] == []
+    assert len(rest.prompts["Reviewer"]) == 1 and len(rest.prompts["Checker"]) == 1
+    assert writer.prompts["Reviewer"] == [] and writer.prompts["Checker"] == []
