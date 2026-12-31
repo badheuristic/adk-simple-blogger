@@ -6,8 +6,9 @@ turn's reply unchanged:
 
 - `plan_outline`: Planner -> outline.
 - `write_post`: Planner (unless the current outline is reused) -> Writer,
-  one part at a time. Each part is checked for coverage by the Checker and
-  for style by the style gate; flagged paragraphs are fixed by the Editor.
+  every part at once. Each part is checked by the style gate, and flagged
+  paragraphs are fixed by the Editor. One Checker call then confirms the
+  points of every part; parts with missing points are rewritten.
 
 Each turn returns the reply plus a flat list of trace steps; a pipeline's
 steps follow the call that ran it.

@@ -1,5 +1,6 @@
 """One scripted model that plays every agent, chosen by its instructions."""
 
+import re
 from collections import defaultdict
 
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart, UserPromptPart
@@ -23,15 +24,25 @@ def outline(**overrides) -> dict:
     return data
 
 
-def checklist(prompt: str) -> tuple[str, int]:
-    text, _, listed = prompt.partition("\n\nChecklist:\n")
-    return text.removeprefix("Text:\n\n"), len(listed.strip().splitlines())
+def checklist(prompt: str) -> tuple[list[str], list[tuple[int, str]]]:
+    """The part bodies and the (part number, point) checklist of a Checker prompt."""
+    text, _, listed = prompt.partition("\nChecklist:\n")
+    bodies = [body.strip() for body in re.split(r"^=== Part \d+: .* ===$", text, flags=re.M)[1:]]
+    points = [
+        (int(match[1]), match[2])
+        for match in re.finditer(r"^\d+\. \[Part (\d+)\] (.*)$", listed, flags=re.M)
+    ]
+    return bodies, points
 
 
 def cover_all(prompt: str) -> dict:
-    text, count = checklist(prompt)
-    evidence = " ".join(text.split()[:3])
-    return {"points": [{"point": n, "covered": True, "evidence": evidence} for n in range(1, count + 1)]}
+    bodies, points = checklist(prompt)
+    return {
+        "points": [
+            {"point": n, "covered": True, "evidence": " ".join(bodies[part - 1].split()[:3])}
+            for n, (part, _) in enumerate(points, start=1)
+        ]
+    }
 
 
 class Script:

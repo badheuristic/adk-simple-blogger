@@ -1,14 +1,13 @@
 """Section writer: drafts an article one part at a time from an Outline.
 
-Python adds the title and headings. Each part, written concurrently, goes
-through:
+Python adds the title and headings.
 
-1. Draft: the Writer writes the part from the plan and its points.
-2. Coverage: the Checker confirms each point with a quoted sentence. Missing
-   points go back to the Writer, up to MAX_CONTENT_ROUNDS times.
-3. Style: the style gate checks the part. Each flagged paragraph alone goes
+1. Draft: every part is written concurrently from the plan and its points.
+2. Style: the style gate checks each part. Each flagged paragraph alone goes
    to the Editor and is replaced, up to MAX_STYLE_ROUNDS times.
-4. Recheck: if the Editor changed anything, the Checker runs once more.
+3. Coverage: one Checker call confirms every point of every part with a quoted
+   sentence from that part. Parts with missing points are rewritten from their
+   current text and style-checked again, up to MAX_CONTENT_ROUNDS times.
 
 Whatever is still wrong after that is reported in `Article.warnings`.
 """
@@ -21,7 +20,7 @@ from pydantic_ai import Agent
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage, UsageLimits
 
-from checker import CoverageInput, checklist_prompt, make_checker
+from checker import CheckedPart, CoverageInput, checklist_prompt, make_checker
 from editor import edit_prompt, findings_by_block, make_editor, split_blocks
 from planner import Outline, to_markdown
 from style_gate import AI_ISMS, StyleFinding, check_style
@@ -110,7 +109,6 @@ class PartResult:
     body: str = ""
     findings: list[StyleFinding] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
-    unverified: bool = False
 
     @property
     def problems(self) -> list[str]:
@@ -119,8 +117,6 @@ class PartResult:
             problems.append(f"{plural(len(self.findings), 'style finding')} left")
         if self.missing:
             problems.append(f"{plural(len(self.missing), 'point')} not covered")
-        if self.unverified:
-            problems.append("coverage could not be verified")
         return problems
 
 
@@ -155,9 +151,10 @@ def brief(outline: Outline, parts: list[Part], index: int) -> str:
     return f"Plan of the post:\n\n{to_markdown(outline)}\n{task}\n\nPoints to cover:\n{points}\n"
 
 
-def missing_prompt(missing: list[str]) -> str:
+def repair_brief(outline: Outline, parts: list[Part], index: int, body: str, missing: list[str]) -> str:
     listed = "\n".join(f"- {p}" for p in missing)
     return (
+        f"{brief(outline, parts, index)}\nYour part as it stands:\n\n{body}\n\n"
         "The coverage check found these points missing from your part. Add "
         f"them where they fit, keep the rest, and return the whole part.\n\n{listed}\n"
     )
@@ -185,26 +182,33 @@ async def gather_all(coroutines) -> list:
     return [task.result() for task in tasks]
 
 
-async def check_coverage(team: Team, body: str, points: list[str], lane: Lane):
-    """Missing points, or None when the Checker could not give a valid answer."""
+async def check_coverage(team: Team, results: list[PartResult], lane: Lane):
+    """Missing points per part, or None when the Checker could not give a valid answer."""
+    coverage = CoverageInput([CheckedPart(r.part.label, r.body, r.part.points) for r in results])
     try:
-        result = await team.run(
-            team.checker, checklist_prompt(body, points), lane, deps=CoverageInput(body, points)
-        )
+        result = await team.run(team.checker, checklist_prompt(coverage), lane, deps=coverage)
     except UnexpectedModelBehavior as error:
         lane.add(
             Step("check", "Checker", "coverage", result=str(error), meta="unverified", failed=True)
         )
         return None
-    missing = [points[c.point - 1] for c in result.output.points if not c.covered]
+    missing = [[] for _ in results]
+    for check in result.output.points:
+        if not check.covered:
+            part, point = coverage.checklist[check.point - 1]
+            missing[part].append(point)
+    count = sum(map(len, missing))
+    parts = sum(bool(m) for m in missing)
     lane.add(
         Step(
             "check",
             "Checker",
             "coverage",
             result=to_json([c.model_dump() for c in result.output.points]),
-            meta="all points covered" if not missing else f"{plural(len(missing), 'point')} missing",
-            failed=bool(missing),
+            meta="all points covered"
+            if not count
+            else f"{plural(count, 'point')} missing in {plural(parts, 'part')}",
+            failed=bool(count),
         )
     )
     return missing
@@ -253,28 +257,24 @@ async def fix_style(team: Team, body: str, lane: Lane) -> tuple[str, list[StyleF
 
 
 async def write_part(
-    team: Team, outline: Outline, parts: list[Part], index: int, lane: Lane
+    team: Team,
+    outline: Outline,
+    parts: list[Part],
+    index: int,
+    lane: Lane,
+    current: PartResult | None = None,
+    missing: list[str] = (),
 ) -> PartResult:
     part = parts[index]
-    stage = lane.add(Step("stage", "Writer", part.label, running=True))
-
-    result = await team.run(team.writer, brief(outline, parts, index), lane)
-    history = result.all_messages()
-    body = result.output.strip()
-    missing = await check_coverage(team, body, part.points, lane)
-    for _ in range(MAX_CONTENT_ROUNDS):
-        if not missing:
-            break
-        result = await team.run(team.writer, missing_prompt(missing), lane, history=history)
-        history = result.all_messages()
-        body = result.output.strip()
-        missing = await check_coverage(team, body, part.points, lane)
-
-    body, findings, edited = await fix_style(team, body, lane)
-    if edited and missing is not None:
-        missing = await check_coverage(team, body, part.points, lane)
-
-    outcome = PartResult(part, body, findings, missing or [], unverified=missing is None)
+    if current is None:
+        title, prompt = part.label, brief(outline, parts, index)
+    else:
+        title = f"{part.label} · adding {plural(len(missing), 'point')}"
+        prompt = repair_brief(outline, parts, index, current.body, missing)
+    stage = lane.add(Step("stage", "Writer", title, running=True))
+    result = await team.run(team.writer, prompt, lane)
+    body, findings, _ = await fix_style(team, result.output.strip(), lane)
+    outcome = PartResult(part, body, findings)
     stage.failed = bool(outcome.problems)
     stage.meta = " · ".join(outcome.problems) or "passed"
     stage.running = False
@@ -290,14 +290,35 @@ def assemble(outline: Outline, results: list[PartResult]) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
-    """Write every part concurrently, each into its own lane, in part order."""
+async def write_parts(team: Team, outline: Outline, lane: Lane, jobs: dict[int, tuple]) -> dict:
+    """Write the parts in `jobs` (index -> (current, missing)) concurrently, each in its own lane."""
     parts = parts_of(outline)
-    part_lanes = [lane.lane() for _ in parts]
-    results = await gather_all(
-        write_part(team, outline, parts, i, part_lanes[i]) for i in range(len(parts))
+    lanes = {index: lane.lane() for index in jobs}
+    written = await gather_all(
+        write_part(team, outline, parts, index, lanes[index], *job) for index, job in jobs.items()
     )
+    return dict(zip(jobs, written))
+
+
+async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
+    """Write every part, then check coverage once for the whole article."""
+    parts = parts_of(outline)
+    written = await write_parts(team, outline, lane, {i: () for i in range(len(parts))})
+    results = [written[i] for i in range(len(parts))]
+    missing = await check_coverage(team, results, lane)
+    for _ in range(MAX_CONTENT_ROUNDS):
+        if not missing or not any(missing):
+            break
+        jobs = {i: (results[i], points) for i, points in enumerate(missing) if points}
+        for index, result in (await write_parts(team, outline, lane, jobs)).items():
+            results[index] = result
+        missing = await check_coverage(team, results, lane)
+
+    for result, points in zip(results, missing or [[] for _ in results]):
+        result.missing = points
     warnings = [f"{r.part.label}: {', '.join(r.problems)}" for r in results if r.problems]
+    if missing is None:
+        warnings.append("Coverage could not be verified")
     return Article(assemble(outline, results), warnings)
 
 

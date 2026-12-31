@@ -72,7 +72,7 @@ def test_clean_parts_pass_with_one_draft_and_one_check():
     ]
     assert article.warnings == []
     assert all(s.meta == "passed" for s in stages(steps).values())
-    assert len(script.prompts["Writer"]) == 6 and len(script.prompts["Checker"]) == 6
+    assert len(script.prompts["Writer"]) == 6 and len(script.prompts["Checker"]) == 1
     assert script.prompts["Editor"] == []
 
 
@@ -82,42 +82,56 @@ def test_instructions_are_shown_once_per_agent():
     assert shown == ["Writer", "Checker"]
 
 
-def test_missing_points_go_back_to_the_writer():
+def test_one_check_covers_every_part_with_its_own_points():
+    script = Script()
+    run(script)
+
+    bodies, points = checklist(script.prompts["Checker"][0])
+    assert len(bodies) == 6 and len(points) == 1 + 4 * 2 + 1
+    assert points[1:3] == [(2, "First point."), (2, "Second point.")]
+
+
+def test_missing_points_go_back_to_the_writer_with_its_current_text():
     def check(prompt):
         coverage = cover_all(prompt)
-        text, _ = checklist(prompt)
-        if text.startswith("other"):
-            coverage["points"][1].update(covered=False, evidence="")
+        bodies, points = checklist(prompt)
+        for n, (part, point) in enumerate(points):
+            if bodies[part - 1].startswith("other") and point == "Second point.":
+                coverage["points"][n].update(covered=False, evidence="")
         return coverage
 
     def write(prompt, attempt):
-        return OTHER if is_part(prompt, "Section B") and attempt == 1 else GOOD
+        first = is_part(prompt, "Section B") and "Your part as it stands" not in prompt
+        return OTHER if first else GOOD
 
     script = Script(write=write, check=check)
     article, steps = run(script)
 
     assert article.warnings == []
-    repair = [p for p in script.prompts["Writer"] if p.startswith("The coverage check")]
-    assert repair == [
+    repairs = [p for p in script.prompts["Writer"] if "Your part as it stands" in p]
+    assert len(repairs) == 1
+    assert repairs[0].endswith(
+        f"Your part as it stands:\n\n{OTHER}\n\n"
         "The coverage check found these points missing from your part. Add them "
         "where they fit, keep the rest, and return the whole part.\n\n- Second point.\n"
-    ]
-    assert stages(steps)["Section B"].meta == "passed"
+    )
+    assert len(script.prompts["Checker"]) == 2
+    assert stages(steps)["Section B · adding 1 point"].meta == "passed"
 
 
 def test_points_still_missing_after_rounds_are_reported():
     def check(prompt):
         coverage = cover_all(prompt)
-        if prompt.endswith("1. Budget retries like any other resource.\n"):
-            coverage["points"][0].update(covered=False, evidence="")
+        coverage["points"][-1].update(covered=False, evidence="")
         return coverage
 
     script = Script(check=check)
     article, steps = run(script)
 
     assert article.warnings == ["Conclusion: 1 point not covered"]
-    conclusion = next(p for p in script.attempts if is_part(p, "Conclusion"))
-    assert script.attempts[conclusion] == 1 + MAX_CONTENT_ROUNDS
+    conclusion = [p for p in script.prompts["Writer"] if is_part(p, "Conclusion")]
+    assert len(conclusion) == 1 + MAX_CONTENT_ROUNDS
+    assert len(script.prompts["Checker"]) == 1 + MAX_CONTENT_ROUNDS
 
 
 def test_only_the_flagged_paragraph_is_edited():
@@ -136,8 +150,7 @@ def test_only_the_flagged_paragraph_is_edited():
     fixed = " ".join(["fixed"] * 55)
     assert f"## Section C\n\n{GOOD}\n\n{fixed}\n\n{OTHER}\n" in article.markdown
     assert article.warnings == []
-    section_c = [s for s in steps if s.kind == "check" and s.title == "coverage"]
-    assert len(section_c) == 7
+    assert len(script.prompts["Checker"]) == 1
 
 
 def test_paragraph_that_stays_bad_is_reported():
@@ -167,7 +180,28 @@ def test_checker_evidence_must_appear_in_the_text():
 
     assert article.warnings == []
     retried = [s for s in steps if s.title == "submit_coverage" and s.failed]
-    assert len(retried) == 1 and "evidence is not in the text" in retried[0].result
+    assert len(retried) == 1 and "evidence is not in Part 1" in retried[0].result
+
+
+def test_evidence_from_another_part_is_rejected():
+    calls = []
+
+    def check(prompt):
+        coverage = cover_all(prompt)
+        calls.append(prompt)
+        if len(calls) == 1:
+            coverage["points"][1]["evidence"] = "other other other"
+        return coverage
+
+    def write(prompt, attempt):
+        return OTHER if is_part(prompt, "Opening") else GOOD
+
+    script = Script(write=write, check=check)
+    article, steps = run(script)
+
+    assert article.warnings == []
+    retried = [s for s in steps if s.title == "submit_coverage" and s.failed]
+    assert len(retried) == 1 and "evidence is not in Part 2" in retried[0].result
 
 
 def test_checker_that_never_answers_validly_is_reported_not_fatal():
@@ -175,5 +209,4 @@ def test_checker_that_never_answers_validly_is_reported_not_fatal():
         return {"points": [{"point": 1, "covered": True, "evidence": "not in the text"}]}
 
     article, _ = run(Script(check=check))
-    assert "Opening: coverage could not be verified" in article.warnings
-    assert len(article.warnings) == 6
+    assert article.warnings == ["Coverage could not be verified"]
