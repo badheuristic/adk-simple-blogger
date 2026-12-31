@@ -1,7 +1,6 @@
 """Run fixed topics against the real model and append the scores to results.jsonl.
 
-    uv run python -m evals.run                      the Pydantic AI pipeline
-    PYTHONPATH=.. uv run python -m evals.run adk    the original ADK agent
+    uv run python -m evals.run                      run the pipeline on every topic
     uv run python -m evals.run --judge <run id>     review a run's saved articles
     uv run python -m evals.run --report             summarise every run so far
 
@@ -11,6 +10,9 @@ exception is `--judge`: it runs the pipeline's own Reviewer over the saved
 articles of any system and records the issues it finds in judged.jsonl. That
 Reviewer already edited the Pydantic articles, so it is a biased judge of
 them; compare runs of the same system over time more than systems.
+
+The `adk` rows are the original Google ADK agent, run at commit 6686f06
+before it was removed.
 """
 
 import argparse
@@ -19,10 +21,8 @@ import json
 import os
 import re
 import subprocess
-import time
 import uuid
 from collections import defaultdict
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -96,72 +96,6 @@ def run_pydantic(topic: str) -> tuple[Result, str]:
     return score(result, turn.output), turn.output
 
 
-@contextmanager
-def counting_gemini_calls(usage: dict):
-    from google.adk.models.google_llm import Gemini
-
-    original = Gemini.generate_content_async
-
-    async def counted(self, llm_request, stream=False):
-        async for response in original(self, llm_request, stream):
-            if not response.partial:
-                usage["requests"] += 1
-                meta = response.usage_metadata
-                if meta:
-                    usage["input_tokens"] += meta.prompt_token_count or 0
-                    usage["output_tokens"] += meta.candidates_token_count or 0
-            yield response
-
-    Gemini.generate_content_async = counted
-    try:
-        yield
-    finally:
-        Gemini.generate_content_async = original
-
-
-async def adk_reply(topic: str) -> str:
-    from agents.agent import root_agent
-    from google.adk.runners import InMemoryRunner
-    from google.genai import types
-
-    runner = InMemoryRunner(agent=root_agent, app_name="eval")
-    session = await runner.session_service.create_session(app_name="eval", user_id="eval")
-    message = types.Content(role="user", parts=[types.Part(text=topic)])
-    texts = []
-    async for event in runner.run_async(
-        user_id="eval", session_id=session.id, new_message=message
-    ):
-        if event.author == root_agent.name and event.content and not event.partial:
-            texts.extend(p.text for p in event.content.parts if p.text)
-    return "\n\n".join(texts)
-
-
-def run_adk(topic: str) -> tuple[Result, str]:
-    from google.genai.errors import APIError
-
-    usage = defaultdict(int)
-    result = Result("adk", topic)
-    start = time.perf_counter()
-    reply = ""
-    with counting_gemini_calls(usage):
-        try:
-            reply = asyncio.run(adk_reply(topic))
-        except (APIError, RuntimeError, ValueError) as error:
-            result.error = f"{type(error).__name__}: {error}"
-    result.seconds = time.perf_counter() - start
-    result.requests = usage["requests"]
-    result.input_tokens = usage["input_tokens"]
-    result.output_tokens = usage["output_tokens"]
-    article = reply.split("\n## Alternate titles")[0].strip()
-    if "WRITER FAILED" in reply:
-        result.error = reply.strip()
-    result.ok = not result.error and article.startswith("# ")
-    return score(result, article), reply
-
-
-SYSTEMS = {"pydantic": run_pydantic, "adk": run_adk}
-
-
 def commit() -> str:
     sha = subprocess.run(
         ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True, cwd=ROOT
@@ -175,9 +109,9 @@ def commit() -> str:
     return f"{sha}{'+dirty' if dirty else ''}"
 
 
-def run(system: str, topics: list[str]) -> None:
+def run(topics: list[str]) -> None:
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:4]
-    folder = OUTPUTS / run_id / system
+    folder = OUTPUTS / run_id / "pydantic"
     folder.mkdir(parents=True)
     header = {
         "run": run_id,
@@ -186,7 +120,7 @@ def run(system: str, topics: list[str]) -> None:
         "model": os.getenv("MODEL", ""),
     }
     for topic in topics:
-        result, output = SYSTEMS[system](topic)
+        result, output = run_pydantic(topic)
         (folder / f"{slug(topic)}.md").write_text(output)
         with RESULTS.open("a") as file:
             file.write(json.dumps({**header, **asdict(result)}) + "\n")
@@ -284,7 +218,6 @@ def report(only_run: str | None = None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("system", nargs="?", default="pydantic", choices=SYSTEMS)
     parser.add_argument("--topics", type=int, default=len(TOPICS))
     parser.add_argument("--report", action="store_true")
     parser.add_argument("--judge", metavar="RUN")
@@ -294,7 +227,7 @@ def main() -> None:
     elif args.judge:
         judge(args.judge)
     else:
-        run(args.system, TOPICS[: args.topics])
+        run(TOPICS[: args.topics])
 
 
 if __name__ == "__main__":
