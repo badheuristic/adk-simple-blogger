@@ -35,13 +35,14 @@ articles itself.
      headings, so later sections build on earlier ones. Python splits the
      draft at those headings and adds the title. A draft whose headings
      differ from the plan is sent back, up to 2 times.
-  2. **Style:** the style gate checks each part. Each flagged paragraph goes
-     alone to the Editor (`editor.py`), with its neighbours as context, up to
-     2 rounds. Paragraphs without findings are never rewritten.
-  3. **Review:** one Reviewer call (`reviewer.py`) reads the whole article. It
-     looks for repetition, contradictions and claims a model cannot back up.
-     Each issue quotes a prose sentence, and Python checks that the sentence
-     exists. Only the quoted paragraph is edited.
+  2. **Style:** the style gate checks each part, and Python and JSON
+     snippets must parse. Each flagged paragraph or code block goes alone to
+     the Editor (`editor.py`), with its neighbours as context, up to 2 rounds.
+     Blocks without findings are never rewritten.
+  3. **Review:** one Reviewer call (`reviewer.py`) reads the whole article for
+     correctness: wrong claims, buggy code, contradictions, and claims a
+     model cannot back up. Each issue quotes a sentence or a line of code,
+     and Python checks that the quote exists. Only the quoted block is edited.
   4. **Coverage:** one Checker call (`checker.py`) confirms every point of
      every part by quoting a sentence from that part, and Python checks the
      quotes. A part with missing points is rewritten on its own, with the

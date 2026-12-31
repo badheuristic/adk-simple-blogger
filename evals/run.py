@@ -6,8 +6,8 @@
 
 Each run appends requests, seconds and tokens per topic to results.jsonl and
 saves the article at evals/outputs/<topic>/<run id>-<system>.md, so every
-version of a topic sits side by side for reading. Quality is judged by
-reading them.
+version of a topic sits side by side for reading. The outline it was written
+from is saved next to it as .outline.md. Quality is judged by reading them.
 
 The `adk` rows are the original Google ADK agent, run at commit 6686f06
 before it was removed.
@@ -54,10 +54,12 @@ def slug(topic: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", topic.lower()).strip("-")
 
 
-def run_topic(topic: str) -> tuple[Result, str]:
+def run_topic(topic: str) -> tuple[Result, str, str]:
     from backend import Session, make_agent, run_turn
+    from planner import to_markdown
 
-    turn = run_turn(make_agent(), f"Write a full blog post about {topic}.", Session())
+    session = Session()
+    turn = run_turn(make_agent(), f"Write a full blog post about {topic}.", session)
     result = Result(
         SYSTEM,
         topic,
@@ -68,7 +70,8 @@ def run_topic(topic: str) -> tuple[Result, str]:
         input_tokens=turn.input_tokens,
         output_tokens=turn.output_tokens,
     )
-    return result, turn.output or turn.error
+    outline = to_markdown(session.outline) if session.outline else ""
+    return result, turn.output or turn.error, outline
 
 
 def commit() -> str:
@@ -89,10 +92,12 @@ def run(topics: list[str]) -> None:
         "model": os.getenv("MODEL", ""),
     }
     for topic in topics:
-        result, output = run_topic(topic)
+        result, output, outline = run_topic(topic)
         path = OUTPUTS / slug(topic) / f"{run_id}-{SYSTEM}.md"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(output)
+        if outline:
+            path.with_suffix(".outline.md").write_text(outline)
         with RESULTS.open("a") as file:
             file.write(json.dumps({**header, **asdict(result)}) + "\n")
         status = "ok" if result.ok else f"FAILED {result.error[:80]}"

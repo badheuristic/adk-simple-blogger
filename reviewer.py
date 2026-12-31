@@ -1,9 +1,9 @@
-"""Reviewer: one read of the whole article for problems the other checks miss.
+"""Reviewer: one read of the whole article for correctness.
 
-It flags sections that repeat or contradict each other, and claims a model
-cannot back up.
-Each issue quotes one prose sentence from the part to fix; Python checks the
-quote is really there, outside code, before the paragraph goes to the Editor.
+It flags wrong claims, buggy code, contradictions between sections or between
+prose and code, and claims a model cannot back up. Each issue quotes one
+sentence or line of code from the part to fix; Python checks the quote is
+really there before that paragraph or code block goes to the Editor.
 """
 
 from dataclasses import dataclass
@@ -13,40 +13,39 @@ from pydantic import BaseModel, Field
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 
 from checker import CheckedPart, normalize
-from editor import FENCE, split_blocks
+from editor import split_blocks
 
 MAX_REVIEW_RETRIES = 2
 MAX_ISSUES = 8
 
 INSTRUCTIONS = f"""
-You review a technical blog post, shown part by part. Find
-the problems that matter to a reader, at most {MAX_ISSUES}. Most posts have
-few; return an empty list when there are none.
+You review a technical blog post, shown part by part, for correctness. Report
+only errors you are confident about, at most {MAX_ISSUES}. Most posts have few;
+return an empty list when there are none. Do not report style, wording or
+repetition.
 
-CASE repeated: a part explains something another part already explained.
-  Report it in the later part. Mentioning a term again is fine; explaining
-  it again is not.
+CASE incorrect: a technical claim that is wrong, advice that would not work,
+  or code with a bug that defeats what the post says the code does.
 
-CASE contradicts: two parts disagree, including prose that describes code
-  differently from what the code does. Report it in the part that is wrong,
-  and say in `reason` what the other part says.
+CASE contradicts: two parts disagree, or prose describes code differently
+  from what the code does. Report it in the part that is wrong.
 
-CASE unsupported: a specific version, date, benchmark, price or statistic,
-  or a claim about a named tool that is likely false.
+CASE unsupported: a specific version, date, benchmark, price or statistic, or
+  a claim credited to a named person or source.
 
 For every issue:
 - `part` is the number of the part to fix.
-- `quote` is one sentence from that part's prose, copied exactly. Never quote
-  code or a heading.
-- `reason` is one line the editor can act on. Name other sections by their
-  heading, never by part number.
+- `quote` is one sentence of prose or one line of code from that part,
+  copied exactly. Never quote a heading.
+- `reason` is one line saying what is wrong and what is right, so the editor
+  can fix it. Name other sections by their heading, never by part number.
 """
 
 
 class Issue(BaseModel):
-    kind: Literal["repeated", "contradicts", "unsupported"]
+    kind: Literal["incorrect", "contradicts", "unsupported"]
     part: int = Field(description="Number of the part to fix, starting at 1.")
-    quote: str = Field(description="One exact prose sentence from that part.")
+    quote: str = Field(description="One exact sentence or line of code from that part.")
     reason: str
 
 
@@ -67,10 +66,10 @@ def review_prompt(review: ReviewInput) -> str:
 
 
 def quoted_block(body: str, quote: str) -> int | None:
-    """Index of the prose block of `body` that contains `quote`."""
+    """Index of the block of `body`, prose or code, that contains `quote`."""
     wanted = normalize(quote)
     for index, (_, text) in enumerate(split_blocks(body)):
-        if not FENCE.match(text) and wanted in normalize(text):
+        if wanted in normalize(text):
             return index
     return None
 
@@ -85,7 +84,7 @@ def make_reviewer(model) -> Agent[ReviewInput, Review]:
     )
 
     @reviewer.output_validator
-    def quotes_are_prose(ctx: RunContext[ReviewInput], review: Review) -> Review:
+    def quotes_are_in_their_part(ctx: RunContext[ReviewInput], review: Review) -> Review:
         parts = ctx.deps.parts
         problems = []
         for n, issue in enumerate(review.issues, start=1):
@@ -95,8 +94,8 @@ def make_reviewer(model) -> Agent[ReviewInput, Review]:
                 problems.append(f"issue {n}: `quote` is empty")
             elif quoted_block(parts[issue.part - 1].body, issue.quote) is None:
                 problems.append(
-                    f"issue {n}: the quote is not a prose sentence of Part {issue.part}; "
-                    "copy one exactly, never from code"
+                    f"issue {n}: the quote is not in Part {issue.part}; "
+                    "copy one sentence or one line of code exactly"
                 )
         if problems:
             raise ModelRetry("\n".join(problems))

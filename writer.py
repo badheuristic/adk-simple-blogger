@@ -5,11 +5,12 @@ itself. Python splits the draft at the plan's headings and adds the title.
 
 1. Draft: one Writer call. A draft whose headings differ from the plan is sent
    back as a retry.
-2. Style: the style gate checks each part. Each flagged paragraph alone goes
-   to the Editor and is replaced, up to MAX_STYLE_ROUNDS times.
-3. Review: one Reviewer call reads the whole article for repetition,
-   contradictions and claims it cannot back up. Each quoted paragraph goes to
-   the Editor, then through the style gate again.
+2. Style: the style gate checks each part, and Python and JSON snippets must
+   parse. Each flagged paragraph or code block alone goes to the Editor and is
+   replaced, up to MAX_STYLE_ROUNDS times.
+3. Review: one Reviewer call reads the whole article for wrong claims, buggy
+   code, contradictions and claims it cannot back up. Each quoted paragraph
+   or code block goes to the Editor, then through the style gate again.
 4. Coverage: one Checker call confirms every point of every part with a quoted
    sentence from that part. A part with missing points is rewritten on its own,
    with the whole article as context, up to MAX_CONTENT_ROUNDS times.
@@ -17,7 +18,10 @@ itself. Python splits the draft at the plan's headings and adds the title.
 Whatever is still wrong after that is reported in `Article.warnings`.
 """
 
+import ast
 import asyncio
+import json
+import textwrap
 from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
@@ -26,7 +30,15 @@ from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from checker import CheckedPart, CoverageInput, checklist_prompt, make_checker
-from editor import FENCE, edit_prompt, findings_by_block, make_editor, split_blocks
+from editor import (
+    FENCE,
+    EditTarget,
+    edit_prompt,
+    findings_by_block,
+    is_code_block,
+    make_editor,
+    split_blocks,
+)
 from planner import MAX_CODE_SECTIONS, Outline, to_markdown
 from reviewer import Issue, ReviewInput, make_reviewer, quoted_block, review_prompt
 from style_gate import AI_ISMS, MIN_PARAGRAPH_WORDS, StyleFinding, check_style
@@ -45,7 +57,9 @@ CASE A: you are asked to write the post.
   - The opening: one or two paragraphs from the plan's intro, with no heading.
     Start from the concrete problem; do not list what the post will cover.
   - Every section under its exact "## " heading from the plan, in the plan's
-    order. Cover every point of the section, in order, as connected prose.
+    order. Give each point of the section its own paragraph, in order: state
+    it in your own words, say why it matters, and show it with an example, a
+    failure case or a trade-off. A section usually runs 150 to 250 words.
   - "## Conclusion": one or two paragraphs from the conclusion points, without
     restating every section.
   Each section builds on the ones before it. Explain an idea once, where it
@@ -198,8 +212,35 @@ def heading_findings(body: str) -> list[StyleFinding]:
     ]
 
 
+def syntax_error(block: str) -> str | None:
+    """Why a fenced Python or JSON block does not parse, or None."""
+    lines = block.splitlines()
+    language = lines[0].strip().lstrip("`~").strip().lower()
+    code = textwrap.dedent("\n".join(lines[1:-1]))
+    try:
+        if language in ("python", "py"):
+            compile(code, "<snippet>", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+        elif language == "json":
+            json.loads(code)
+    except SyntaxError as error:
+        return f"Python does not parse: {error.msg} (line {error.lineno})"
+    except json.JSONDecodeError as error:
+        return f"JSON does not parse: {error.msg} (line {error.lineno})"
+    return None
+
+
+def code_findings(body: str) -> list[StyleFinding]:
+    findings = []
+    for start, text in split_blocks(body):
+        error = syntax_error(text) if is_code_block(text) else None
+        if error:
+            findings.append(StyleFinding("code_syntax", start, error))
+    return findings
+
+
 def findings_for(body: str) -> list[StyleFinding]:
-    return sorted(heading_findings(body) + check_style(body), key=lambda f: f.line)
+    found = heading_findings(body) + code_findings(body) + check_style(body)
+    return sorted(found, key=lambda f: f.line)
 
 
 async def gather_all(coroutines) -> list:
@@ -303,7 +344,8 @@ def gate(body: str, lane: Lane) -> list[StyleFinding]:
 
 
 async def edit_block(team: Team, blocks, index: int, findings, lane: Lane) -> str:
-    result = await team.run(team.editor, edit_prompt(blocks, index, findings), lane)
+    target = EditTarget(is_code_block(blocks[index][1]))
+    result = await team.run(team.editor, edit_prompt(blocks, index, findings), lane, deps=target)
     return result.output
 
 

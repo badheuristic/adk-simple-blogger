@@ -25,6 +25,7 @@ from writer import (
     MAX_DRAFT_RETRIES,
     MAX_STYLE_ROUNDS,
     article_brief,
+    code_findings,
     heading_findings,
     make_team,
     parts_of,
@@ -264,14 +265,14 @@ def test_checker_that_never_answers_validly_is_reported_not_fatal():
     assert result.warnings == ["Coverage could not be verified"]
 
 
-def issue(kind, part, quote, reason="Section A already explains this."):
+def issue(kind, part, quote, reason="Backoff doubles, it does not triple."):
     return {"kind": kind, "part": part, "quote": quote, "reason": reason}
 
 
 def test_review_issues_send_only_the_quoted_paragraph_to_the_editor():
     script = Script(
         write=drafting({"Section B": f"{GOOD}\n\n{OTHER}"}),
-        review=lambda prompt: {"issues": [issue("repeated", 3, "other other other")]},
+        review=lambda prompt: {"issues": [issue("incorrect", 3, "other other other")]},
         edit=lambda prompt: FIXED,
     )
     result, steps = run(script)
@@ -279,37 +280,96 @@ def test_review_issues_send_only_the_quoted_paragraph_to_the_editor():
     assert len(script.prompts["Editor"]) == 1
     editor_prompt = script.prompts["Editor"][0]
     assert f"Paragraph to fix:\n{OTHER}\n" in editor_prompt
-    assert '- repeated: "other other other" (Section A already explains this.)' in editor_prompt
+    assert '- incorrect: "other other other" (Backoff doubles, it does not triple.)' in editor_prompt
     assert f"## Section B\n\n{GOOD}\n\n{FIXED}\n" in result.markdown
-    assert [i.kind for i in result.issues] == ["repeated"]
+    assert [i.kind for i in result.issues] == ["incorrect"]
     assert stages(steps)["Section B · 1 review issue"].meta == "fixed"
     checked, _ = checklist(script.prompts["Checker"][0])
     assert FIXED in checked[2]
 
 
-def test_review_quotes_must_be_prose_of_the_named_part():
-    code = "Here is the call:\n\n```python\nretry(other)\n```"
+CODE = "```python\nretry(other)\n```"
+FIXED_CODE = "```python\nretry(other, jitter=True)\n```"
+
+
+def test_review_quotes_must_be_in_the_named_part():
     calls = []
 
     def review(prompt):
         calls.append(prompt)
         if len(calls) == 1:
-            return {"issues": [issue("contradicts", 2, "retry(other)"), issue("unsupported", 9, "x")]}
+            return {"issues": [issue("contradicts", 2, "not there"), issue("unsupported", 9, "x")]}
         return {"issues": []}
 
-    script = Script(write=drafting({"Section A": f"{GOOD}\n\n{code}"}), review=review)
+    script = Script(review=review)
     result, steps = run(script)
 
     assert result.warnings == []
     retried = [s for s in steps if s.title == "submit_review" and s.failed]
     assert len(retried) == 1
-    assert "issue 1: the quote is not a prose sentence of Part 2" in retried[0].result
+    assert "issue 1: the quote is not in Part 2" in retried[0].result
     assert "issue 2: there is no Part 9" in retried[0].result
     assert script.prompts["Editor"] == []
 
 
+def test_a_review_issue_in_code_sends_the_code_block_to_the_editor():
+    script = Script(
+        write=drafting({"Section A": f"{GOOD}\n\n{CODE}"}),
+        review=lambda prompt: {"issues": [issue("incorrect", 2, "retry(other)", "Add jitter.")]},
+        edit=lambda prompt: FIXED_CODE,
+    )
+    result, _ = run(script)
+
+    assert len(script.prompts["Editor"]) == 1
+    assert f"Code block to fix:\n{CODE}\n" in script.prompts["Editor"][0]
+    assert f"## Section A\n\n{GOOD}\n\n{FIXED_CODE}\n" in result.markdown
+    assert result.warnings == []
+
+
+def test_a_code_block_must_come_back_as_a_code_block():
+    replies = iter(["Just add jitter to the call.", FIXED_CODE])
+    script = Script(
+        write=drafting({"Section A": f"{GOOD}\n\n{CODE}"}),
+        review=lambda prompt: {"issues": [issue("incorrect", 2, "retry(other)", "Add jitter.")]},
+        edit=lambda prompt: next(replies),
+    )
+    result, steps = run(script)
+
+    retries = [s for s in steps if s.kind == "retry" and s.agent == "Editor"]
+    assert [s.body for s in retries] == ["Return the whole corrected code block inside its code fence."]
+    assert FIXED_CODE in result.markdown
+
+
+def test_snippets_that_do_not_parse_are_findings():
+    body = "\n\n".join([
+        GOOD,
+        "```python\ndef retry(:\n    pass\n```",
+        '```json\n{"key": "value",}\n```',
+        "```python\nasync def run():\n    await call()\n\nawait run()\n```",
+        '```json\n{"key": "value"}\n```',
+        "```go\nfunc broken( {\n```",
+    ])
+    found = code_findings(body)
+    assert [f.rule for f in found] == ["code_syntax", "code_syntax"]
+    assert found[0].excerpt.startswith("Python does not parse:") and found[0].line == 3
+    assert found[1].excerpt.startswith("JSON does not parse:")
+
+
+def test_a_snippet_that_does_not_parse_is_fixed_by_the_editor():
+    broken = "```python\ndef retry(:\n    pass\n```"
+    script = Script(
+        write=drafting({"Section D": f"{GOOD}\n\n{broken}"}), edit=lambda prompt: FIXED_CODE
+    )
+    result, _ = run(script)
+
+    assert len(script.prompts["Editor"]) == 1
+    assert "- code_syntax: Python does not parse:" in script.prompts["Editor"][0]
+    assert f"## Section D\n\n{GOOD}\n\n{FIXED_CODE}\n" in result.markdown
+    assert result.warnings == []
+
+
 def test_reviewer_that_never_answers_validly_is_reported_not_fatal():
-    script = Script(review=lambda prompt: {"issues": [issue("repeated", 1, "not in the text")]})
+    script = Script(review=lambda prompt: {"issues": [issue("incorrect", 1, "not in the text")]})
     result, _ = run(script)
     assert result.warnings == ["Review could not be completed"]
     assert script.prompts["Editor"] == []
