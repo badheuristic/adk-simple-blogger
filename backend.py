@@ -24,9 +24,13 @@ os.environ.setdefault("PYDANTIC_AI_NO_BANNER", "1")
 os.environ.setdefault("PYDANTIC_AI_NO_VERSION_CHECK", "1")
 
 from dotenv import load_dotenv
+from google.genai.types import HttpRetryOptions
 from pydantic_ai import Agent, ModelRetry, RunContext, ToolOutput
 from pydantic_ai.exceptions import AgentRunError
 from pydantic_ai.messages import ModelMessage
+from pydantic_ai.models import Model
+from pydantic_ai.models.google import GoogleModel
+from pydantic_ai.providers.google import GoogleProvider
 
 from planner import Outline, make_planner, to_markdown
 from style_gate import check_style as _check_style
@@ -68,6 +72,18 @@ def model_name() -> str:
     if name == "test" or ":" in name:
         return name
     return f"google:{name}"
+
+
+RETRY = HttpRetryOptions(attempts=5, initial_delay=2.0, max_delay=30.0)
+
+
+def make_model(retry: HttpRetryOptions = RETRY, http_client=None) -> Model | str:
+    """The configured model; Gemini retries rate limits and server errors with backoff."""
+    name = model_name()
+    if not name.startswith("google:"):
+        return name
+    provider = GoogleProvider(retry_options=retry, http_client=http_client)
+    return GoogleModel(name.removeprefix("google:"), provider=provider)
 
 
 def check_style(text: str) -> list[dict]:
@@ -124,7 +140,7 @@ def require_topic(topic: str) -> str:
 
 
 def make_agent(model=None) -> Agent[TurnDeps, str]:
-    model = model or model_name()
+    model = model or make_model()
     planner = make_planner(model)
     team = make_team(model)
 

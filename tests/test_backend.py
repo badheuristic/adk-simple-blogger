@@ -1,5 +1,6 @@
 """Backend routing and trace tests with a scripted model (no LLM calls)."""
 
+from pydantic_ai import Agent
 from pydantic_ai.exceptions import ModelHTTPError
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
@@ -171,3 +172,29 @@ def test_write_post_without_topic_is_sent_back_to_the_blogger():
     assert script.prompts["Planner"] == ["Topic: token buckets"]
     failed = next(s for s in turn.steps if s.title == "write_post")
     assert failed.failed and "`topic` is empty" in failed.result
+
+
+def test_gemini_retries_rate_limits(monkeypatch):
+    import httpx2
+    from google.genai.types import HttpRetryOptions
+
+    from backend import make_model
+
+    monkeypatch.setenv("MODEL", "gemini-test")
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-key")
+    statuses = []
+
+    def handler(request):
+        statuses.append(429 if not statuses else 200)
+        if statuses[-1] == 429:
+            return httpx2.Response(429, json={"error": {"code": 429, "message": "slow down", "status": "RESOURCE_EXHAUSTED"}})
+        return httpx2.Response(200, json={
+            "candidates": [{"content": {"role": "model", "parts": [{"text": "hello"}]}, "finishReason": "STOP"}],
+            "usageMetadata": {"promptTokenCount": 1, "candidatesTokenCount": 1},
+        })
+
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler), timeout=60)
+    model = make_model(HttpRetryOptions(attempts=3, initial_delay=0, jitter=0), http_client=client)
+    result = Agent(model).run_sync("hi")
+
+    assert result.output == "hello" and statuses == [429, 200]

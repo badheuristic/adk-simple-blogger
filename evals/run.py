@@ -218,11 +218,11 @@ async def judge_article(reviewer, article: str) -> list[dict]:
 
 
 def judge(run_id: str) -> None:
-    from backend import model_name
+    from backend import make_model
     from reviewer import make_reviewer
     from pydantic_ai.exceptions import UnexpectedModelBehavior
 
-    reviewer = make_reviewer(model_name())
+    reviewer = make_reviewer(make_model())
     for path in sorted((OUTPUTS / run_id).glob("*/*.md")):
         article = path.read_text().split("\n## Alternate titles")[0].strip()
         if not article.startswith("# "):
