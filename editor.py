@@ -10,16 +10,16 @@ import re
 
 from pydantic_ai import Agent, ModelRetry
 
-from style_gate import StyleFinding
+from style_gate import MIN_PARAGRAPH_WORDS, StyleFinding
 
 FENCE = re.compile(r"^ {0,3}(```|~~~)")
 
-INSTRUCTIONS = """
+INSTRUCTIONS = f"""
 You fix one paragraph of a technical blog post. You get the paragraph, its
 findings from the style gate or the reviewer, and the text before and after
 it for context. Fix each finding by its rule:
 
-CASE short_paragraph: expand the paragraph to at least 50 words with
+CASE short_paragraph: expand the paragraph to at least {MIN_PARAGRAPH_WORDS} words with
   specifics that follow from the context (a worked example, a failure case,
   a trade-off), or turn a one-line lead-in into a sentence ending in ":".
 CASE long_list_item: rewrite the item in at most 30 words, or turn the whole
@@ -30,7 +30,7 @@ CASE em_dash, emoji, ai_ism, numbered_paragraph, numbered_heading: change
   only the words the finding points at.
 CASE repeated: another part already explains this. Keep only what this
   paragraph adds, point back to the earlier explanation in a few words, and
-  keep a prose paragraph at least 50 words.
+  keep a prose paragraph at least {MIN_PARAGRAPH_WORDS} words.
 CASE contradicts: change the quoted sentence so it agrees with what the
   finding says the other part or the code does.
 CASE unsupported: remove the quoted claim or make it general. Never invent a

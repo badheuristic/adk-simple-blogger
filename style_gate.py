@@ -11,7 +11,7 @@ Markdown handling (kept deliberately simple):
 import re
 from dataclasses import dataclass
 
-MIN_PARAGRAPH_WORDS = 50
+MIN_PARAGRAPH_WORDS = 25
 MAX_LIST_ITEM_WORDS = 30
 
 AI_ISMS = (

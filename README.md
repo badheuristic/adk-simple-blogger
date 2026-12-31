@@ -59,9 +59,9 @@ section on X" works on the outline you just saw.
 - numbered headings and numbered prose paragraphs;
 - list items over 30 words;
 - a curated list of AI-isms;
-- prose paragraphs under 50 words.
+- prose paragraphs under 25 words.
 
-The 50-word rule skips headings, lists, quotes, tables, code blocks and
+The 25-word rule skips headings, lists, quotes, tables, code blocks and
 one-line lead-ins ending in ":". These rules flag known patterns; they do not
 detect AI writing.
 

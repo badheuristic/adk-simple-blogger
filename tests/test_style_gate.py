@@ -1,4 +1,4 @@
-from style_gate import check_style
+from style_gate import MIN_PARAGRAPH_WORDS, check_style
 
 # 55 plain words, no violations.
 LONG = " ".join(["word"] * 55)
@@ -37,8 +37,9 @@ def test_short_paragraph():
     assert "2 words" in findings[0].excerpt
 
 
-def test_exactly_fifty_words_passes():
-    assert rules(" ".join(["word"] * 50)) == []
+def test_paragraph_at_the_minimum_passes_and_one_below_fails():
+    assert rules(" ".join(["word"] * MIN_PARAGRAPH_WORDS)) == []
+    assert rules(" ".join(["word"] * (MIN_PARAGRAPH_WORDS - 1))) == ["short_paragraph"]
 
 
 def test_headings_lists_quotes_tables_are_not_paragraphs():

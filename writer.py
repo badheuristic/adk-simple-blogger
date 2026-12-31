@@ -27,7 +27,7 @@ from checker import CheckedPart, CoverageInput, checklist_prompt, make_checker
 from editor import edit_prompt, findings_by_block, make_editor, split_blocks
 from planner import Outline, to_markdown
 from reviewer import Issue, ReviewInput, make_reviewer, quoted_block, review_prompt
-from style_gate import AI_ISMS, StyleFinding, check_style
+from style_gate import AI_ISMS, MIN_PARAGRAPH_WORDS, StyleFinding, check_style
 from tracing import Lane, Step, to_json, traced_run
 
 MAX_CONTENT_ROUNDS = 2
@@ -61,7 +61,7 @@ Rules for every part:
 - Write prose paragraphs that explain and connect the points; do not copy
   them as bullets. Use a list only for short enumerations, at most 30 words
   per item.
-- Every prose paragraph has at least 50 words. A one-line lead-in ending in
+- Every prose paragraph has at least {MIN_PARAGRAPH_WORDS} words. A one-line lead-in ending in
   ":" directly before a code block or list is fine.
 - Be concrete: failure cases, trade-offs, worked examples, and widely used
   tools or APIs. Use a number only as an example you set up ("a bucket of 50
