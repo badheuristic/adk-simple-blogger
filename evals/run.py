@@ -10,7 +10,11 @@ version of a topic sits side by side for reading. The outline it was written
 from is saved next to it as .outline.md. Quality is judged by reading them.
 
 The `adk` rows are the original Google ADK agent, run at commit 6686f06
-before it was removed.
+before it was removed. The `adk-tutorial` rows are the tutorial agent this
+project started from (INITIAL_ADK_TUTORIAL_VERSION.md), run once with
+google-adk. Its loops have no exit, so it always makes 15 requests, and its
+writer's later iterations overwrite the article; two of its five replies
+contain no article.
 """
 
 import argparse
