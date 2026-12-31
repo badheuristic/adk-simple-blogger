@@ -90,7 +90,7 @@ def run_pydantic(topic: str) -> tuple[Result, str]:
         review_issues=sum(
             len(json.loads(step.result))
             for step in turn.steps
-            if step.agent == "Reviewer" and step.title == "review" and not step.failed
+            if step.agent == "Reviewer" and step.title == "review" and step.meta != "unverified"
         ),
     )
     return score(result, turn.output), turn.output
