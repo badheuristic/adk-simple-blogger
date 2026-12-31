@@ -68,8 +68,8 @@ Rules for every part:
   tokens") or as a fixed part of a standard (HTTP 429). Never state versions,
   release dates, benchmark results, prices or statistics; you have no source
   for them.
-- When a point involves code or an API, include a short, realistic snippet in
-  a fenced code block.
+- Include a fenced code block only when your task asks for one. Inline
+  `identifiers` are always fine.
 - No emoji, no em dash characters, no horizontal rules, and no paragraphs
   starting with "(1)", "Step 1:" or "**1.**".
 - Never use these phrases: {", ".join(f'"{p}"' for p in AI_ISMS)}.
@@ -102,6 +102,7 @@ class Part:
     kind: Literal["opening", "section", "conclusion"]
     heading: str
     points: list[str]
+    code: bool = False
 
     @property
     def label(self) -> str:
@@ -135,7 +136,7 @@ class Article:
 def parts_of(outline: Outline) -> list[Part]:
     return [
         Part("opening", "", [outline.intro]),
-        *(Part("section", s.heading, s.points) for s in outline.sections),
+        *(Part("section", s.heading, s.points, s.code) for s in outline.sections),
         Part("conclusion", "Conclusion", outline.conclusion),
     ]
 
@@ -153,6 +154,10 @@ def brief(outline: Outline, parts: list[Part], index: int) -> str:
             f'Write the section "## {part.heading}". '
             f'It comes after "{before}" and before "{after}".'
         )
+    if part.code:
+        task += " Include one short, realistic code snippet where it shows what prose cannot."
+    else:
+        task += " Do not include a code block."
     points = "\n".join(f"- {p}" for p in part.points)
     return f"Plan of the post:\n\n{to_markdown(outline)}\n{task}\n\nPoints to cover:\n{points}\n"
 

@@ -271,3 +271,13 @@ def test_reviewer_that_never_answers_validly_is_reported_not_fatal():
     article, _ = run(script)
     assert article.warnings == ["Review could not be completed"]
     assert script.prompts["Editor"] == []
+
+
+def test_only_sections_marked_for_code_are_asked_for_code():
+    sections = outline()["sections"]
+    sections[1]["code"] = True
+    plan = Outline.model_validate(outline(sections=sections))
+    briefs = [brief(plan, parts_of(plan), i) for i in range(len(parts_of(plan)))]
+    asked = [b for b in briefs if "Include one short, realistic code snippet" in b]
+    assert len(asked) == 1 and 'Write the section "## Section B"' in asked[0]
+    assert sum("Do not include a code block." in b for b in briefs) == 5

@@ -88,3 +88,22 @@ def test_planner_fails_after_max_retries():
     with pytest.raises(UnexpectedModelBehavior):
         make_planner(FunctionModel(model)).run_sync("retries")
     assert len(calls) == MAX_OUTLINE_RETRIES + 1
+
+
+def coded(count: int) -> list[dict]:
+    return [
+        {"heading": f"Section {n}", "points": ["First point.", "Second point."], "code": n < count}
+        for n in range(4)
+    ]
+
+
+def test_at_most_two_sections_get_code():
+    assert Outline.model_validate(outline(sections=coded(2)))
+    with pytest.raises(ValidationError, match="3 sections have code: true, at most 2"):
+        Outline.model_validate(outline(sections=coded(3)))
+
+
+def test_markdown_marks_sections_with_code():
+    markdown = to_markdown(Outline.model_validate(outline(sections=coded(1))))
+    assert "## Section 0\n\n*With a code example.*\n\n- First point." in markdown
+    assert markdown.count("With a code example") == 1

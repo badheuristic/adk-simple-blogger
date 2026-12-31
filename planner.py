@@ -14,8 +14,9 @@ from style_gate import numbered_headings
 MAX_OUTLINE_RETRIES = 3
 MAX_INTRO_WORDS = 80
 MAX_POINT_WORDS = 30
+MAX_CODE_SECTIONS = 2
 
-INSTRUCTIONS = """
+INSTRUCTIONS = f"""
 You are a technical content strategist. Plan a blog post for software
 engineers on the topic you are given.
 
@@ -33,6 +34,9 @@ Every plan has:
   "Conclusion") and 2 or 3 points. Each point is one specific claim, example,
   trade-off or failure case to cover, in at most 30 words.
 - conclusion: 1 to 3 points that close the post.
+- code: true on a section only when its points are about writing, calling or
+  configuring something, and a snippet shows what prose cannot. Mark at most
+  {MAX_CODE_SECTIONS} sections. A post about concepts, design or process may mark none.
 
 If you are told the plan failed validation, fix exactly the listed problems
 and keep everything else the same.
@@ -61,6 +65,7 @@ def _check_point(value: str) -> str:
 class Section(BaseModel):
     heading: str
     points: list[str] = Field(min_length=2, max_length=3)
+    code: bool = Field(default=False, description="True if this section gets a code example.")
 
     @field_validator("heading")
     @classmethod
@@ -107,6 +112,15 @@ class Outline(BaseModel):
             raise ValueError(f"section headings must not be numbered: {numbered}")
         return self
 
+    @model_validator(mode="after")
+    def code_is_rare(self) -> "Outline":
+        marked = [s.heading for s in self.sections if s.code]
+        if len(marked) > MAX_CODE_SECTIONS:
+            raise ValueError(
+                f"{len(marked)} sections have code: true, at most {MAX_CODE_SECTIONS} allowed: {marked}"
+            )
+        return self
+
     @field_validator("conclusion")
     @classmethod
     def conclusion_points_are_short(cls, values: list[str]) -> list[str]:
@@ -117,6 +131,8 @@ def to_markdown(outline: Outline) -> str:
     lines = [f"# {outline.title}", "", outline.intro, ""]
     for section in outline.sections:
         lines += [f"## {section.heading}", ""]
+        if section.code:
+            lines += ["*With a code example.*", ""]
         lines += [f"- {point}" for point in section.points]
         lines.append("")
     lines += ["## Conclusion", ""]
