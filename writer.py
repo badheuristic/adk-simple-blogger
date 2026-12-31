@@ -1,16 +1,18 @@
-"""Section writer: drafts an article one part at a time from an Outline.
+"""Article writer: drafts the whole post in one call, then repairs it in parts.
 
-Python adds the title and headings.
+One Writer sees the whole plan and writes every section, so the post builds on
+itself. Python splits the draft at the plan's headings and adds the title.
 
-1. Draft: every part is written concurrently from the plan and its points.
+1. Draft: one Writer call. A draft whose headings differ from the plan is sent
+   back as a retry.
 2. Style: the style gate checks each part. Each flagged paragraph alone goes
    to the Editor and is replaced, up to MAX_STYLE_ROUNDS times.
-3. Review: one Reviewer call reads the whole article for repetition and
-   contradictions between parts and for claims it cannot back up. Each
-   quoted paragraph goes to the Editor, then through the style gate again.
+3. Review: one Reviewer call reads the whole article for repetition,
+   contradictions and claims it cannot back up. Each quoted paragraph goes to
+   the Editor, then through the style gate again.
 4. Coverage: one Checker call confirms every point of every part with a quoted
-   sentence from that part. Parts with missing points are rewritten from their
-   current text and style-checked again, up to MAX_CONTENT_ROUNDS times.
+   sentence from that part. A part with missing points is rewritten on its own,
+   with the whole article as context, up to MAX_CONTENT_ROUNDS times.
 
 Whatever is still wrong after that is reported in `Article.warnings`.
 """
@@ -19,45 +21,43 @@ import asyncio
 from dataclasses import asdict, dataclass, field, replace
 from typing import Literal
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry, RunContext
 from pydantic_ai.exceptions import UnexpectedModelBehavior
 from pydantic_ai.usage import RunUsage, UsageLimits
 
 from checker import CheckedPart, CoverageInput, checklist_prompt, make_checker
-from editor import edit_prompt, findings_by_block, make_editor, split_blocks
-from planner import Outline, to_markdown
+from editor import FENCE, edit_prompt, findings_by_block, make_editor, split_blocks
+from planner import MAX_CODE_SECTIONS, Outline, to_markdown
 from reviewer import Issue, ReviewInput, make_reviewer, quoted_block, review_prompt
 from style_gate import AI_ISMS, MIN_PARAGRAPH_WORDS, StyleFinding, check_style
 from tracing import Lane, Step, to_json, traced_run
 
 MAX_CONTENT_ROUNDS = 2
 MAX_STYLE_ROUNDS = 2
+MAX_DRAFT_RETRIES = 2
 PIPELINE_LIMITS = UsageLimits(request_limit=200)
 
 INSTRUCTIONS = f"""
-You write one part of a technical blog post for software engineers. You are
-given the plan of the whole post, which part to write, and the points that
-part must cover.
+You write technical blog posts for software engineers from a plan.
 
-CASE A: you are asked to write the opening.
-  Write one or two paragraphs that open the post from the plan's intro. Start
-  from the concrete problem; do not list what the post will cover.
+CASE A: you are asked to write the post.
+  Write the whole post in Markdown, in this order:
+  - The opening: one or two paragraphs from the plan's intro, with no heading.
+    Start from the concrete problem; do not list what the post will cover.
+  - Every section under its exact "## " heading from the plan, in the plan's
+    order. Cover every point of the section, in order, as connected prose.
+  - "## Conclusion": one or two paragraphs from the conclusion points, without
+    restating every section.
+  Each section builds on the ones before it. Explain an idea once, where it
+  first belongs, and afterwards use it without explaining it again.
 
-CASE B: you are asked to write a main section.
-  Cover every listed point, in order, as connected prose. Do not repeat what
-  other sections cover and do not summarise the post.
+CASE B: you are asked to rewrite one part because points are missing.
+  Add the missing points where they fit and keep the rest of the part as it
+  is. Return only that part's body, without its heading.
 
-CASE C: you are asked to write the conclusion.
-  Close the post from the listed points in one or two paragraphs without
-  restating every section.
-
-CASE D: you are told some points are missing from your part.
-  Add them where they fit and keep the rest of the part as it is. Return the
-  whole part.
-
-Rules for every part:
-- Output only the part's body in Markdown. Never write headings; the title
-  and section headings are added for you.
+Rules for both cases:
+- Use only the plan's "## " headings. Write no title line and no other
+  headings; the title is added for you.
 - Write prose paragraphs that explain and connect the points; do not copy
   them as bullets. Use a list only for short enumerations, at most 30 words
   per item.
@@ -68,7 +68,9 @@ Rules for every part:
   tokens") or as a fixed part of a standard (HTTP 429). Never state versions,
   release dates, benchmark results, prices or statistics; you have no source
   for them.
-- Include a fenced code block only when your task asks for one. Inline
+- Code is optional. The plan marks sections where a code example may help.
+  Add a short, realistic snippet there only if it shows what prose cannot,
+  and skip it otherwise. Use at most {MAX_CODE_SECTIONS} code blocks in the post. Inline
   `identifiers` are always fine.
 - No emoji, no em dash characters, no horizontal rules, and no paragraphs
   starting with "(1)", "Step 1:" or "**1.**".
@@ -141,33 +143,50 @@ def parts_of(outline: Outline) -> list[Part]:
     ]
 
 
-def brief(outline: Outline, parts: list[Part], index: int) -> str:
-    part = parts[index]
-    if part.kind == "opening":
-        task = f'Write the opening. It comes before "## {parts[1].heading}".'
-    elif part.kind == "conclusion":
-        task = f'Write the conclusion. It comes after "## {parts[index - 1].heading}".'
-    else:
-        before = parts[index - 1].label
-        after = parts[index + 1].label
-        task = (
-            f'Write the section "## {part.heading}". '
-            f'It comes after "{before}" and before "{after}".'
-        )
-    if part.code:
-        task += " Include one short, realistic code snippet where it shows what prose cannot."
-    else:
-        task += " Do not include a code block."
-    points = "\n".join(f"- {p}" for p in part.points)
-    return f"Plan of the post:\n\n{to_markdown(outline)}\n{task}\n\nPoints to cover:\n{points}\n"
+@dataclass
+class Draft:
+    """What the Writer was asked for: `headings` for a whole post, None for one part."""
+
+    headings: list[str] | None = None
 
 
-def repair_brief(outline: Outline, parts: list[Part], index: int, body: str, missing: list[str]) -> str:
+def split_article(text: str) -> tuple[list[str], list[str]]:
+    """The "## " headings of a draft and the bodies around them, opening first.
+
+    Lines inside code fences are never headings, and a leading "# " title is dropped.
+    """
+    headings: list[str] = []
+    bodies: list[list[str]] = [[]]
+    fence = None
+    for line in text.strip().splitlines():
+        match = FENCE.match(line)
+        if match and fence is None:
+            fence = match[1]
+        elif match and match[1] == fence:
+            fence = None
+        elif fence is None and line.startswith("## "):
+            headings.append(line[3:].strip())
+            bodies.append([])
+            continue
+        elif fence is None and line.startswith("# ") and not headings and not any(bodies[0]):
+            continue
+        bodies[-1].append(line)
+    return headings, ["\n".join(lines).strip() for lines in bodies]
+
+
+def article_brief(outline: Outline) -> str:
+    return f"Plan of the post:\n\n{to_markdown(outline)}\nWrite the post.\n"
+
+
+def rewrite_brief(outline: Outline, results: list["PartResult"], index: int, missing: list[str]) -> str:
+    part = results[index].part
+    name = f'the section "## {part.heading}"' if part.kind == "section" else f"the {part.kind}"
     listed = "\n".join(f"- {p}" for p in missing)
     return (
-        f"{brief(outline, parts, index)}\nYour part as it stands:\n\n{body}\n\n"
-        "The coverage check found these points missing from your part. Add "
-        f"them where they fit, keep the rest, and return the whole part.\n\n{listed}\n"
+        f"Plan of the post:\n\n{to_markdown(outline)}\n"
+        f"The post as it stands:\n\n{assemble(outline, results)}\n"
+        f"Rewrite {name}. The coverage check found these points missing from it. Add "
+        f"them where they fit, keep the rest, and return only that part's body.\n\n{listed}\n"
     )
 
 
@@ -313,29 +332,43 @@ async def fix_style(team: Team, body: str, lane: Lane) -> tuple[str, list[StyleF
     return body, findings
 
 
-async def write_part(
-    team: Team,
-    outline: Outline,
-    parts: list[Part],
-    index: int,
-    lane: Lane,
-    current: PartResult | None = None,
-    missing: list[str] = (),
-) -> PartResult:
-    part = parts[index]
-    if current is None:
-        title, prompt = part.label, brief(outline, parts, index)
-    else:
-        title = f"{part.label} · adding {plural(len(missing), 'point')}"
-        prompt = repair_brief(outline, parts, index, current.body, missing)
-    stage = lane.add(Step("stage", "Writer", title, running=True))
-    result = await team.run(team.writer, prompt, lane)
-    body, findings = await fix_style(team, result.output.strip(), lane)
-    outcome = PartResult(part, body, findings)
-    stage.failed = bool(outcome.problems)
-    stage.meta = " · ".join(outcome.problems) or "passed"
+async def draft_article(team: Team, outline: Outline, lane: Lane) -> list[PartResult]:
+    parts = parts_of(outline)
+    stage = lane.add(Step("stage", "Writer", "Draft", running=True))
+    try:
+        result = await team.run(
+            team.writer,
+            article_brief(outline),
+            lane,
+            deps=Draft([part.heading for part in parts[1:]]),
+        )
+    except UnexpectedModelBehavior:
+        stage.failed, stage.meta, stage.running = True, "headings never matched the plan", False
+        raise
+    stage.meta, stage.running = plural(len(parts), "part"), False
+    _, bodies = split_article(result.output)
+    return [PartResult(part, body) for part, body in zip(parts, bodies)]
+
+
+async def style_part(team: Team, result: PartResult, lane: Lane, title: str) -> PartResult:
+    stage = lane.add(Step("stage", "Style gate", title, running=True))
+    body, findings = await fix_style(team, result.body, lane)
+    styled = replace(result, body=body, findings=findings)
+    stage.failed = bool(styled.problems)
+    stage.meta = " · ".join(styled.problems) or "passed"
     stage.running = False
-    return outcome
+    return styled
+
+
+async def rewrite_part(
+    team: Team, outline: Outline, results: list[PartResult], index: int, missing: list[str], lane: Lane
+) -> PartResult:
+    part = results[index].part
+    title = f"{part.label} · adding {plural(len(missing), 'point')}"
+    result = await team.run(
+        team.writer, rewrite_brief(outline, results, index, missing), lane, deps=Draft()
+    )
+    return await style_part(team, PartResult(part, result.output.strip()), lane, title)
 
 
 def assemble(outline: Outline, results: list[PartResult]) -> str:
@@ -347,39 +380,55 @@ def assemble(outline: Outline, results: list[PartResult]) -> str:
     return "\n\n".join(blocks) + "\n"
 
 
-async def write_parts(team: Team, outline: Outline, lane: Lane, jobs: dict[int, tuple]) -> dict:
-    """Write the parts in `jobs` (index -> (current, missing)) concurrently, each in its own lane."""
-    parts = parts_of(outline)
+async def in_lanes(lane: Lane, jobs: dict) -> dict:
+    """Run `jobs` (index -> function of a lane) concurrently, each in its own lane, in order."""
     lanes = {index: lane.lane() for index in jobs}
-    written = await gather_all(
-        write_part(team, outline, parts, index, lanes[index], *job) for index, job in jobs.items()
-    )
-    return dict(zip(jobs, written))
+    done = await gather_all(job(lanes[index]) for index, job in jobs.items())
+    return dict(zip(jobs, done))
 
 
 async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
-    """Write every part, review the whole article once, then check coverage once."""
-    parts = parts_of(outline)
-    written = await write_parts(team, outline, lane, {i: () for i in range(len(parts))})
-    results = [written[i] for i in range(len(parts))]
+    """Draft the whole article once, then style, review and check it part by part."""
+    results = await draft_article(team, outline, lane)
+    styled = await in_lanes(
+        lane,
+        {
+            i: lambda part_lane, r=r: style_part(team, r, part_lane, r.part.label)
+            for i, r in enumerate(results)
+        },
+    )
+    results = [styled[i] for i in range(len(results))]
 
     issues = await review_article(team, results, lane)
     by_part: dict[int, list[Issue]] = {}
     for issue in issues or []:
         by_part.setdefault(issue.part - 1, []).append(issue)
-    lanes = {index: lane.lane() for index in by_part}
-    fixed = await gather_all(
-        fix_issues(team, results[index], found, lanes[index]) for index, found in by_part.items()
+    fixed = await in_lanes(
+        lane,
+        {
+            i: lambda part_lane, i=i, found=found: fix_issues(team, results[i], found, part_lane)
+            for i, found in by_part.items()
+        },
     )
-    for index, result in zip(by_part, fixed):
+    for index, result in fixed.items():
         results[index] = result
 
     missing = await check_coverage(team, results, lane)
     for _ in range(MAX_CONTENT_ROUNDS):
         if not missing or not any(missing):
             break
-        jobs = {i: (results[i], points) for i, points in enumerate(missing) if points}
-        for index, result in (await write_parts(team, outline, lane, jobs)).items():
+        current = list(results)
+        rewritten = await in_lanes(
+            lane,
+            {
+                i: lambda part_lane, i=i, points=points: rewrite_part(
+                    team, outline, current, i, points, part_lane
+                )
+                for i, points in enumerate(missing)
+                if points
+            },
+        )
+        for index, result in rewritten.items():
             results[index] = result
         missing = await check_coverage(team, results, lane)
 
@@ -393,8 +442,29 @@ async def write_article(team: Team, outline: Outline, lane: Lane) -> Article:
     return Article(assemble(outline, results), warnings, issues or [])
 
 
-def make_writer(model) -> Agent[None, str]:
-    return Agent(model, name="Writer", instructions=INSTRUCTIONS)
+def make_writer(model) -> Agent[Draft, str]:
+    writer = Agent(
+        model, name="Writer", instructions=INSTRUCTIONS, deps_type=Draft, retries=MAX_DRAFT_RETRIES
+    )
+
+    @writer.output_validator
+    def headings_match_the_plan(ctx: RunContext[Draft], text: str) -> str:
+        expected = ctx.deps.headings
+        if expected is None:
+            return text
+        headings, bodies = split_article(text)
+        listed = "\n".join(f"## {h}" for h in expected)
+        if headings != expected:
+            raise ModelRetry(
+                f'Use exactly these "## " headings, in this order, and no others:\n{listed}'
+            )
+        empty = ["the opening", *(f'"## {h}"' for h in expected)]
+        missing = [name for name, body in zip(empty, bodies) if not body]
+        if missing:
+            raise ModelRetry(f"These parts have no text: {', '.join(missing)}.")
+        return text
+
+    return writer
 
 
 def make_team(model) -> Team:

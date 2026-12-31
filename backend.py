@@ -6,9 +6,10 @@ turn's reply unchanged:
 
 - `plan_outline`: Planner -> outline.
 - `write_post`: Planner (unless the current outline is reused) -> Writer,
-  every part at once. Each part is checked by the style gate, and flagged
-  paragraphs are fixed by the Editor. One Checker call then confirms the
-  points of every part; parts with missing points are rewritten.
+  which drafts the whole article in one call. Python splits it into parts;
+  the style gate checks each part and the Editor fixes flagged paragraphs.
+  One Reviewer call and one Checker call then read the whole article, and a
+  part with missing points is rewritten on its own.
 
 Each turn returns the reply plus a flat list of trace steps; a pipeline's
 steps follow the call that ran it.

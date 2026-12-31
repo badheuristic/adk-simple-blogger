@@ -28,9 +28,9 @@ CASE heading: turn the heading into a sentence that opens the paragraph.
 CASE horizontal_rule: remove it.
 CASE em_dash, emoji, ai_ism, numbered_paragraph, numbered_heading: change
   only the words the finding points at.
-CASE repeated: another part already explains this. Keep only what this
-  paragraph adds, point back to the earlier explanation in a few words, and
-  keep a prose paragraph at least {MIN_PARAGRAPH_WORDS} words.
+CASE repeated: an earlier section already explains this. Cut the repeated
+  explanation and keep only what this paragraph adds, as a prose paragraph
+  of at least {MIN_PARAGRAPH_WORDS} words.
 CASE contradicts: change the quoted sentence so it agrees with what the
   finding says the other part or the code does.
 CASE unsupported: remove the quoted claim or make it general. Never invent a
@@ -40,6 +40,7 @@ Rules for every case:
 - Keep every fact, number, name and code identifier the paragraph already
   has, except what a finding asks you to change.
 - Add no claims the context does not support.
+- Never refer to other sections or parts ("as discussed earlier", "Part 2").
 - Output only the replacement text: no headings, no notes, no code fence
   around it.
 """

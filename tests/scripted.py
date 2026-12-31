@@ -24,6 +24,22 @@ def outline(**overrides) -> dict:
     return data
 
 
+LABELS = ["Opening", "Section A", "Section B", "Section C", "Section D", "Conclusion"]
+
+
+def article(bodies: dict | None = None, headings: list[str] = LABELS[1:]) -> str:
+    """A draft with GOOD in every part, except the labels given in `bodies`."""
+    bodies = bodies or {}
+    chunks = [bodies.get("Opening", GOOD)]
+    for heading in headings:
+        chunks += [f"## {heading}", bodies.get(heading, GOOD)]
+    return "\n\n".join(chunks)
+
+
+def is_rewrite(prompt: str, label: str = "") -> bool:
+    return f"\nRewrite {label}" in prompt
+
+
 def checklist(prompt: str) -> tuple[list[str], list[tuple[int, str]]]:
     """The part bodies and the (part number, point) checklist of a Checker prompt."""
     text, _, listed = prompt.partition("\nChecklist:\n")
@@ -50,7 +66,7 @@ class Script:
 
     blogger: the Blogger's tool call, as (tool name, args).
     plan:    the Planner's outline.
-    write:   (first prompt of the part, attempt) -> Writer body.
+    write:   (Writer prompt, attempt) -> the whole draft, or one part's body for a rewrite.
     check:   Checker prompt -> submit_coverage args.
     review:  Reviewer prompt -> submit_review args.
     edit:    Editor prompt -> replacement paragraph.
@@ -59,7 +75,7 @@ class Script:
     def __init__(self, blogger=None, plan=None, write=None, check=None, edit=None, review=None):
         self.blogger = blogger
         self.plan = plan or outline()
-        self.write = write or (lambda prompt, attempt: GOOD)
+        self.write = write or (lambda prompt, attempt: GOOD if is_rewrite(prompt) else article())
         self.check = check or cover_all
         self.edit = edit or (lambda prompt: GOOD)
         self.review = review or (lambda prompt: {"issues": []})
@@ -73,7 +89,7 @@ class Script:
         instructions = messages[-1].instructions or ""
         prompts = [p.content for m in messages for p in m.parts if isinstance(p, UserPromptPart)]
         latest = prompts[-1] if prompts else ""
-        if instructions.startswith("You write one part"):
+        if instructions.startswith("You write technical blog posts"):
             self.prompts["Writer"].append(latest)
             self.attempts[prompts[0]] += 1
             return ModelResponse(parts=[TextPart(self.write(prompts[0], self.attempts[prompts[0]]))])

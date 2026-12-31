@@ -3,7 +3,7 @@
 import asyncio
 import threading
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, ModelRetry
 from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
 from pydantic_ai.models.function import FunctionModel
 
@@ -80,3 +80,23 @@ def test_live_turn_streams_steps_then_returns_the_turn():
     turn = live.result()
     assert turn.error == "" and turn.output.startswith("# Retries")
     assert not any(s.running for s in turn.steps)
+
+
+def test_text_output_retries_are_shown():
+    replies = iter(["bad", "good"])
+    agent = Agent(
+        FunctionModel(lambda messages, info: ModelResponse(parts=[TextPart(next(replies))])),
+        name="Editor",
+        retries=2,
+    )
+
+    @agent.output_validator
+    def reject_bad(text: str) -> str:
+        if text == "bad":
+            raise ModelRetry("Return prose only.")
+        return text
+
+    lane = Lane()
+    asyncio.run(traced_run(agent, "fix", lane))
+    retries = [s for s in lane.snapshot() if s.kind == "retry"]
+    assert [(s.body, s.failed) for s in retries] == [("Return prose only.", True)]

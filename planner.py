@@ -34,9 +34,10 @@ Every plan has:
   "Conclusion") and 2 or 3 points. Each point is one specific claim, example,
   trade-off or failure case to cover, in at most 30 words.
 - conclusion: 1 to 3 points that close the post.
-- code: true on a section only when its points are about writing, calling or
-  configuring something, and a snippet shows what prose cannot. Mark at most
-  {MAX_CODE_SECTIONS} sections. A post about concepts, design or process may mark none.
+- code: true on a section suggests a code example there. Set it only when
+  the section's points are about writing, calling or configuring something
+  and a snippet would show what prose cannot. Mark at most {MAX_CODE_SECTIONS} sections.
+  A post about concepts, design or process may mark none.
 
 If you are told the plan failed validation, fix exactly the listed problems
 and keep everything else the same.
@@ -65,7 +66,7 @@ def _check_point(value: str) -> str:
 class Section(BaseModel):
     heading: str
     points: list[str] = Field(min_length=2, max_length=3)
-    code: bool = Field(default=False, description="True if this section gets a code example.")
+    code: bool = Field(default=False, description="True to suggest a code example in this section.")
 
     @field_validator("heading")
     @classmethod
@@ -132,7 +133,7 @@ def to_markdown(outline: Outline) -> str:
     for section in outline.sections:
         lines += [f"## {section.heading}", ""]
         if section.code:
-            lines += ["*With a code example.*", ""]
+            lines += ["*Code example suggested.*", ""]
         lines += [f"- {point}" for point in section.points]
         lines.append("")
     lines += ["## Conclusion", ""]

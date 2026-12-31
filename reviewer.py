@@ -1,7 +1,7 @@
-"""Reviewer: one read of the whole article for problems no single part can see.
+"""Reviewer: one read of the whole article for problems the other checks miss.
 
-The Writers run concurrently and only share the plan, so parts can repeat or
-contradict each other. The Reviewer also flags claims a model cannot back up.
+It flags sections that repeat or contradict each other, and claims a model
+cannot back up.
 Each issue quotes one prose sentence from the part to fix; Python checks the
 quote is really there, outside code, before the paragraph goes to the Editor.
 """
@@ -19,7 +19,7 @@ MAX_REVIEW_RETRIES = 2
 MAX_ISSUES = 8
 
 INSTRUCTIONS = f"""
-You review a technical blog post whose parts were written separately. Find
+You review a technical blog post, shown part by part. Find
 the problems that matter to a reader, at most {MAX_ISSUES}. Most posts have
 few; return an empty list when there are none.
 
@@ -38,7 +38,8 @@ For every issue:
 - `part` is the number of the part to fix.
 - `quote` is one sentence from that part's prose, copied exactly. Never quote
   code or a heading.
-- `reason` is one line the editor can act on.
+- `reason` is one line the editor can act on. Name other sections by their
+  heading, never by part number.
 """
 
 

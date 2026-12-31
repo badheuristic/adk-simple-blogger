@@ -104,18 +104,18 @@ def test_changes_revise_the_current_outline():
     assert prompt.endswith("Add jitter.\n")
 
 
-def test_write_post_plans_then_writes_every_part():
+def test_write_post_plans_then_drafts_the_whole_article():
     script = Script(blogger=("write_post", {"topic": "retries", "use_current_outline": False}))
     session = backend.Session()
     turn = backend.run_turn(backend.make_agent(script.model()), "Write it", session)
 
     assert turn.error == "" and turn.warnings == []
     assert len(script.prompts["Planner"]) == 1
-    assert len(script.prompts["Writer"]) == 6
+    assert len(script.prompts["Writer"]) == 1
     assert turn.output.startswith("# Retries That Do Not Melt Your Database\n\n" + GOOD)
     assert session.outline is not None
     stages = [s.title for s in turn.steps if s.kind == "stage"]
-    assert stages[0] == "Opening" and stages[-1] == "Conclusion"
+    assert stages[:2] == ["Draft", "Opening"] and stages[-1] == "Conclusion"
 
 
 def test_write_post_reuses_the_current_outline():
@@ -125,7 +125,7 @@ def test_write_post_reuses_the_current_outline():
 
     assert turn.error == ""
     assert script.prompts["Planner"] == []
-    assert len(script.prompts["Writer"]) == 6
+    assert len(script.prompts["Writer"]) == 1
 
 
 def test_blogger_is_told_about_the_current_outline():

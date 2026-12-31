@@ -21,6 +21,7 @@ from pydantic_ai.messages import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    RetryFeedbackPart,
     RetryPromptPart,
     SystemPromptPart,
     TextPart,
@@ -100,6 +101,8 @@ def steps_from_messages(
                     if step is not None:
                         step.result = to_json(part.content)
                         step.failed = part.outcome != "success"
+                elif isinstance(part, RetryFeedbackPart):
+                    steps.append(Step("retry", agent, "Retry", str(part.content), failed=True))
                 elif isinstance(part, RetryPromptPart):
                     step = tool_steps.get(part.tool_call_id) if part.tool_name else None
                     if step is not None:

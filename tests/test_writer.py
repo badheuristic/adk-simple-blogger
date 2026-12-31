@@ -2,54 +2,84 @@
 
 import asyncio
 
-from planner import Outline
+import pytest
+from pydantic_ai.exceptions import UnexpectedModelBehavior
+
 from editor import findings_by_block, split_blocks
+from planner import Outline
 from style_gate import check_style
-from tests.scripted import BAD, GOOD, Script, checklist, cover_all, outline
+from tests.scripted import (
+    BAD,
+    GOOD,
+    LABELS,
+    Script,
+    article,
+    checklist,
+    cover_all,
+    is_rewrite,
+    outline,
+)
 from tracing import Lane, dedupe_instructions
 from writer import (
     MAX_CONTENT_ROUNDS,
+    MAX_DRAFT_RETRIES,
     MAX_STYLE_ROUNDS,
-    brief,
+    article_brief,
     heading_findings,
     make_team,
     parts_of,
+    split_article,
     write_article,
 )
 
 PLAN = Outline.model_validate(outline())
 OTHER = " ".join(["other"] * 55)
+FIXED = " ".join(["fixed"] * 55)
 
 
 def run(script: Script):
     lane = Lane()
-    article = asyncio.run(write_article(make_team(script.model()), PLAN, lane))
-    return article, dedupe_instructions(lane.snapshot())
+    result = asyncio.run(write_article(make_team(script.model()), PLAN, lane))
+    return result, dedupe_instructions(lane.snapshot())
 
 
 def stages(steps):
     return {s.title: s for s in steps if s.kind == "stage"}
 
 
-def is_part(prompt: str, label: str) -> bool:
-    return f'Write the section "## {label}"' in prompt or f"Write the {label.lower()}." in prompt
+def drafting(bodies: dict):
+    """A Writer that drafts `bodies` and answers every rewrite with GOOD."""
+    return lambda prompt, attempt: GOOD if is_rewrite(prompt) else article(bodies)
 
 
 def test_parts_are_opening_sections_and_conclusion():
-    labels = [p.label for p in parts_of(PLAN)]
-    assert labels == ["Opening", "Section A", "Section B", "Section C", "Section D", "Conclusion"]
+    assert [p.label for p in parts_of(PLAN)] == LABELS
 
 
-def test_brief_names_the_part_its_neighbours_and_points():
-    text = brief(PLAN, parts_of(PLAN), 2)
-    assert 'Write the section "## Section B"' in text
-    assert 'after "Section A" and before "Section C"' in text
-    assert text.endswith("- First point.\n- Second point.\n")
+def test_brief_is_the_plan_and_one_instruction():
+    text = article_brief(PLAN)
+    assert text.startswith("Plan of the post:\n\n# Retries That Do Not Melt Your Database")
+    assert text.endswith("\nWrite the post.\n")
+
+
+def test_brief_shows_where_code_is_suggested():
+    sections = outline()["sections"]
+    sections[1]["code"] = True
+    text = article_brief(Outline.model_validate(outline(sections=sections)))
+    assert "## Section B\n\n*Code example suggested.*" in text
+    assert text.count("Code example suggested") == 1
+
+
+def test_draft_is_split_at_headings_outside_code():
+    draft = f"# A Title\n\n{GOOD}\n\n## Section A\n\n{OTHER}\n\n```sh\n## not a heading\n```\n\n## Conclusion\n\n{GOOD}"
+    headings, bodies = split_article(draft)
+    assert headings == ["Section A", "Conclusion"]
+    assert bodies == [GOOD, f"{OTHER}\n\n```sh\n## not a heading\n```", GOOD]
 
 
 def test_headings_inside_code_blocks_are_not_findings():
-    body = f"{GOOD}\n\n```python\n# a comment\n```\n\n## Stray heading"
-    assert [f.excerpt for f in heading_findings(body)] == ["## Stray heading"]
+    body = f"{GOOD}\n\n```python\n# a comment\n```\n\n### Stray heading"
+    assert [f.excerpt for f in heading_findings(body)] == ["### Stray heading"]
 
 
 def test_blocks_keep_code_fences_whole_and_map_findings():
@@ -60,21 +90,55 @@ def test_blocks_keep_code_fences_whole_and_map_findings():
     assert list(grouped) == [1]
 
 
-def test_clean_parts_pass_with_one_draft_and_one_check():
+def test_clean_article_takes_one_draft_one_review_and_one_check():
     script = Script()
-    article, steps = run(script)
+    result, steps = run(script)
 
-    headings = [l for l in article.markdown.splitlines() if l.startswith("#")]
+    headings = [line for line in result.markdown.splitlines() if line.startswith("#")]
     assert headings == [
         "# Retries That Do Not Melt Your Database",
         "## Section A", "## Section B", "## Section C", "## Section D",
         "## Conclusion",
     ]
-    assert article.warnings == []
-    assert all(s.meta == "passed" for s in stages(steps).values())
-    assert len(script.prompts["Writer"]) == 6 and len(script.prompts["Checker"]) == 1
-    assert len(script.prompts["Reviewer"]) == 1
+    assert result.warnings == []
+    assert stages(steps)["Draft"].meta == "6 parts"
+    assert all(stages(steps)[label].meta == "passed" for label in LABELS)
+    assert [len(script.prompts[a]) for a in ("Writer", "Reviewer", "Checker")] == [1, 1, 1]
     assert script.prompts["Editor"] == []
+
+
+def test_draft_with_other_headings_is_sent_back():
+    def write(prompt, attempt):
+        return article(headings=["Section A", "Conclusion"]) if attempt == 1 else article()
+
+    script = Script(write=write)
+    result, steps = run(script)
+
+    assert result.warnings == []
+    retries = [s for s in steps if s.kind == "retry"]
+    assert len(retries) == 1
+    assert "## Section A\n## Section B\n## Section C\n## Section D\n## Conclusion" in retries[0].body
+
+
+def test_draft_with_an_empty_part_is_sent_back():
+    def write(prompt, attempt):
+        return article({"Section C": ""}) if attempt == 1 else article()
+
+    result, steps = run(Script(write=write))
+
+    assert result.warnings == []
+    retries = [s for s in steps if s.kind == "retry"]
+    assert len(retries) == 1 and 'These parts have no text: "## Section C".' in retries[0].body
+
+
+def test_draft_that_never_matches_the_plan_fails_the_article():
+    script = Script(write=lambda prompt, attempt: GOOD)
+    lane = Lane()
+    with pytest.raises(UnexpectedModelBehavior):
+        asyncio.run(write_article(make_team(script.model()), PLAN, lane))
+
+    assert len(script.prompts["Writer"]) == 1 + MAX_DRAFT_RETRIES
+    assert stages(lane.snapshot())["Draft"].failed
 
 
 def test_instructions_are_shown_once_per_agent():
@@ -92,7 +156,7 @@ def test_one_check_covers_every_part_with_its_own_points():
     assert points[1:3] == [(2, "First point."), (2, "Second point.")]
 
 
-def test_missing_points_go_back_to_the_writer_with_its_current_text():
+def test_a_part_with_missing_points_is_rewritten_with_the_article_as_context():
     def check(prompt):
         coverage = cover_all(prompt)
         bodies, points = checklist(prompt)
@@ -101,21 +165,20 @@ def test_missing_points_go_back_to_the_writer_with_its_current_text():
                 coverage["points"][n].update(covered=False, evidence="")
         return coverage
 
-    def write(prompt, attempt):
-        first = is_part(prompt, "Section B") and "Your part as it stands" not in prompt
-        return OTHER if first else GOOD
+    script = Script(write=drafting({"Section B": OTHER}), check=check)
+    result, steps = run(script)
 
-    script = Script(write=write, check=check)
-    article, steps = run(script)
-
-    assert article.warnings == []
-    repairs = [p for p in script.prompts["Writer"] if "Your part as it stands" in p]
-    assert len(repairs) == 1
-    assert repairs[0].endswith(
-        f"Your part as it stands:\n\n{OTHER}\n\n"
-        "The coverage check found these points missing from your part. Add them "
-        "where they fit, keep the rest, and return the whole part.\n\n- Second point.\n"
+    assert result.warnings == []
+    rewrites = [p for p in script.prompts["Writer"] if is_rewrite(p)]
+    assert len(rewrites) == 1
+    assert f"The post as it stands:\n\n# Retries That Do Not Melt Your Database\n\n{GOOD}" in rewrites[0]
+    assert f"## Section B\n\n{OTHER}\n" in rewrites[0]
+    assert rewrites[0].endswith(
+        'Rewrite the section "## Section B". The coverage check found these points '
+        "missing from it. Add them where they fit, keep the rest, and return only "
+        "that part's body.\n\n- Second point.\n"
     )
+    assert f"## Section B\n\n{GOOD}\n" in result.markdown
     assert len(script.prompts["Checker"]) == 2
     assert stages(steps)["Section B · adding 1 point"].meta == "passed"
 
@@ -127,42 +190,35 @@ def test_points_still_missing_after_rounds_are_reported():
         return coverage
 
     script = Script(check=check)
-    article, steps = run(script)
+    result, _ = run(script)
 
-    assert article.warnings == ["Conclusion: 1 point not covered"]
-    conclusion = [p for p in script.prompts["Writer"] if is_part(p, "Conclusion")]
-    assert len(conclusion) == 1 + MAX_CONTENT_ROUNDS
+    assert result.warnings == ["Conclusion: 1 point not covered"]
+    rewrites = [p for p in script.prompts["Writer"] if is_rewrite(p, "the conclusion.")]
+    assert len(rewrites) == MAX_CONTENT_ROUNDS
     assert len(script.prompts["Checker"]) == 1 + MAX_CONTENT_ROUNDS
 
 
 def test_only_the_flagged_paragraph_is_edited():
-    flagged = f"{GOOD}\n\n{BAD}\n\n{OTHER}"
-
-    def write(prompt, attempt):
-        return flagged if is_part(prompt, "Section C") else GOOD
-
-    script = Script(write=write, edit=lambda prompt: " ".join(["fixed"] * 55))
-    article, steps = run(script)
+    script = Script(
+        write=drafting({"Section C": f"{GOOD}\n\n{BAD}\n\n{OTHER}"}), edit=lambda prompt: FIXED
+    )
+    result, _ = run(script)
 
     assert len(script.prompts["Editor"]) == 1
     editor_prompt = script.prompts["Editor"][0]
     assert f"Paragraph to fix:\n{BAD}\n" in editor_prompt
     assert f"Text before:\n{GOOD}" in editor_prompt and f"Text after:\n{OTHER}" in editor_prompt
-    fixed = " ".join(["fixed"] * 55)
-    assert f"## Section C\n\n{GOOD}\n\n{fixed}\n\n{OTHER}\n" in article.markdown
-    assert article.warnings == []
+    assert f"## Section C\n\n{GOOD}\n\n{FIXED}\n\n{OTHER}\n" in result.markdown
+    assert result.warnings == []
     assert len(script.prompts["Checker"]) == 1
 
 
 def test_paragraph_that_stays_bad_is_reported():
-    def write(prompt, attempt):
-        return f"{GOOD}\n\n{BAD}" if is_part(prompt, "Opening") else GOOD
-
-    script = Script(write=write, edit=lambda prompt: BAD)
-    article, steps = run(script)
+    script = Script(write=drafting({"Opening": f"{GOOD}\n\n{BAD}"}), edit=lambda prompt: BAD)
+    result, steps = run(script)
 
     assert len(script.prompts["Editor"]) == MAX_STYLE_ROUNDS
-    assert article.warnings == ["Opening: 1 style finding left"]
+    assert result.warnings == ["Opening: 1 style finding left"]
     assert stages(steps)["Opening"].failed
 
 
@@ -176,10 +232,9 @@ def test_checker_evidence_must_appear_in_the_text():
             coverage["points"][0]["evidence"] = "a sentence that is not there"
         return coverage
 
-    script = Script(check=check)
-    article, steps = run(script)
+    result, steps = run(Script(check=check))
 
-    assert article.warnings == []
+    assert result.warnings == []
     retried = [s for s in steps if s.title == "submit_coverage" and s.failed]
     assert len(retried) == 1 and "evidence is not in Part 1" in retried[0].result
 
@@ -194,13 +249,9 @@ def test_evidence_from_another_part_is_rejected():
             coverage["points"][1]["evidence"] = "other other other"
         return coverage
 
-    def write(prompt, attempt):
-        return OTHER if is_part(prompt, "Opening") else GOOD
+    result, steps = run(Script(write=drafting({"Opening": OTHER}), check=check))
 
-    script = Script(write=write, check=check)
-    article, steps = run(script)
-
-    assert article.warnings == []
+    assert result.warnings == []
     retried = [s for s in steps if s.title == "submit_coverage" and s.failed]
     assert len(retried) == 1 and "evidence is not in Part 2" in retried[0].result
 
@@ -209,8 +260,8 @@ def test_checker_that_never_answers_validly_is_reported_not_fatal():
     def check(prompt):
         return {"points": [{"point": 1, "covered": True, "evidence": "not in the text"}]}
 
-    article, _ = run(Script(check=check))
-    assert article.warnings == ["Coverage could not be verified"]
+    result, _ = run(Script(check=check))
+    assert result.warnings == ["Coverage could not be verified"]
 
 
 def issue(kind, part, quote, reason="Section A already explains this."):
@@ -218,28 +269,22 @@ def issue(kind, part, quote, reason="Section A already explains this."):
 
 
 def test_review_issues_send_only_the_quoted_paragraph_to_the_editor():
-    flagged = f"{GOOD}\n\n{OTHER}"
-    fixed = " ".join(["fixed"] * 55)
-
-    def write(prompt, attempt):
-        return flagged if is_part(prompt, "Section B") else GOOD
-
     script = Script(
-        write=write,
+        write=drafting({"Section B": f"{GOOD}\n\n{OTHER}"}),
         review=lambda prompt: {"issues": [issue("repeated", 3, "other other other")]},
-        edit=lambda prompt: fixed,
+        edit=lambda prompt: FIXED,
     )
-    article, steps = run(script)
+    result, steps = run(script)
 
     assert len(script.prompts["Editor"]) == 1
     editor_prompt = script.prompts["Editor"][0]
     assert f"Paragraph to fix:\n{OTHER}\n" in editor_prompt
     assert '- repeated: "other other other" (Section A already explains this.)' in editor_prompt
-    assert f"## Section B\n\n{GOOD}\n\n{fixed}\n" in article.markdown
-    assert [i.kind for i in article.issues] == ["repeated"]
+    assert f"## Section B\n\n{GOOD}\n\n{FIXED}\n" in result.markdown
+    assert [i.kind for i in result.issues] == ["repeated"]
     assert stages(steps)["Section B · 1 review issue"].meta == "fixed"
     checked, _ = checklist(script.prompts["Checker"][0])
-    assert fixed in checked[2]
+    assert FIXED in checked[2]
 
 
 def test_review_quotes_must_be_prose_of_the_named_part():
@@ -252,13 +297,10 @@ def test_review_quotes_must_be_prose_of_the_named_part():
             return {"issues": [issue("contradicts", 2, "retry(other)"), issue("unsupported", 9, "x")]}
         return {"issues": []}
 
-    def write(prompt, attempt):
-        return f"{GOOD}\n\n{code}" if is_part(prompt, "Section A") else GOOD
+    script = Script(write=drafting({"Section A": f"{GOOD}\n\n{code}"}), review=review)
+    result, steps = run(script)
 
-    script = Script(write=write, review=review)
-    article, steps = run(script)
-
-    assert article.warnings == []
+    assert result.warnings == []
     retried = [s for s in steps if s.title == "submit_review" and s.failed]
     assert len(retried) == 1
     assert "issue 1: the quote is not a prose sentence of Part 2" in retried[0].result
@@ -268,16 +310,6 @@ def test_review_quotes_must_be_prose_of_the_named_part():
 
 def test_reviewer_that_never_answers_validly_is_reported_not_fatal():
     script = Script(review=lambda prompt: {"issues": [issue("repeated", 1, "not in the text")]})
-    article, _ = run(script)
-    assert article.warnings == ["Review could not be completed"]
+    result, _ = run(script)
+    assert result.warnings == ["Review could not be completed"]
     assert script.prompts["Editor"] == []
-
-
-def test_only_sections_marked_for_code_are_asked_for_code():
-    sections = outline()["sections"]
-    sections[1]["code"] = True
-    plan = Outline.model_validate(outline(sections=sections))
-    briefs = [brief(plan, parts_of(plan), i) for i in range(len(parts_of(plan)))]
-    asked = [b for b in briefs if "Include one short, realistic code snippet" in b]
-    assert len(asked) == 1 and 'Write the section "## Section B"' in asked[0]
-    assert sum("Do not include a code block." in b for b in briefs) == 5

@@ -24,26 +24,28 @@ articles itself.
   each finding and suggests a fix.
 - **A topic, or a change to the outline:** `plan_outline` runs the Planner
   (`planner.py`), which returns a typed `Outline`. It has a title, an intro,
-  4-6 sections of 2-3 points, and 1-3 conclusion points. Pydantic validates
+  4-6 sections of 2-3 points, and 1-3 conclusion points. It may suggest a
+  code example for at most 2 sections; the Writer can skip it. Pydantic validates
   the counts, the point lengths and that headings are unnumbered. Validation
   errors go back to the model, up to 3 retries. The outline is the reply
   as-is.
 - **A full post:** `write_post` runs a fixed Python pipeline (`writer.py`) on
   a new outline, or on the current one for "write it":
-  1. **Draft:** the opening, every section and the conclusion are written at
-     the same time. Each Writer sees the whole plan and its own points.
-     Python adds the title and headings.
+  1. **Draft:** one Writer call writes the whole post under the plan's exact
+     headings, so later sections build on earlier ones. Python splits the
+     draft at those headings and adds the title. A draft whose headings
+     differ from the plan is sent back, up to 2 times.
   2. **Style:** the style gate checks each part. Each flagged paragraph goes
      alone to the Editor (`editor.py`), with its neighbours as context, up to
      2 rounds. Paragraphs without findings are never rewritten.
   3. **Review:** one Reviewer call (`reviewer.py`) reads the whole article. It
-     looks for repetition and contradictions between parts, and for claims a
-     model cannot back up. Each issue quotes a prose sentence, and Python
-     checks that the sentence exists. Only the quoted paragraph is edited.
+     looks for repetition, contradictions and claims a model cannot back up.
+     Each issue quotes a prose sentence, and Python checks that the sentence
+     exists. Only the quoted paragraph is edited.
   4. **Coverage:** one Checker call (`checker.py`) confirms every point of
      every part by quoting a sentence from that part, and Python checks the
-     quotes. A part with missing points is rewritten from its current text,
-     up to 2 rounds.
+     quotes. A part with missing points is rewritten on its own, with the
+     whole article as context, up to 2 rounds.
 
   Anything still wrong appears as a warning above the reply.
 - **Anything else:** the Blogger answers directly.

@@ -105,5 +105,5 @@ def test_at_most_two_sections_get_code():
 
 def test_markdown_marks_sections_with_code():
     markdown = to_markdown(Outline.model_validate(outline(sections=coded(1))))
-    assert "## Section 0\n\n*With a code example.*\n\n- First point." in markdown
-    assert markdown.count("With a code example") == 1
+    assert "## Section 0\n\n*Code example suggested.*\n\n- First point." in markdown
+    assert markdown.count("Code example suggested") == 1
