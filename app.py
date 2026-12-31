@@ -66,8 +66,16 @@ export default function ({ parentElement, data }) {
 
 
 def model_label() -> str:
-    model, writer = backend.model_name(), backend.model_name("WRITER_MODEL")
-    return model if writer == model else f"{model} · writer {writer}"
+    model = backend.model_name()
+    roles = [
+        f"{role} {name}"
+        for role, name in (
+            ("writer", backend.model_name("WRITER_MODEL")),
+            ("reviewer", backend.model_name("REVIEWER_MODEL")),
+        )
+        if name != model
+    ]
+    return " · ".join([model, *roles])
 
 
 def new_chat() -> None:

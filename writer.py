@@ -509,11 +509,11 @@ def make_writer(model) -> Agent[Draft, str]:
     return writer
 
 
-def make_team(model, writer_model=None) -> Team:
-    """Every agent on `model`, except the Writer, which uses `writer_model` when given."""
+def make_team(model, writer_model=None, reviewer_model=None) -> Team:
+    """Every agent on `model`, except the Writer and Reviewer when given their own models."""
     return Team(
         make_writer(writer_model or model),
         make_checker(model),
         make_editor(model),
-        make_reviewer(model),
+        make_reviewer(reviewer_model or model),
     )

@@ -384,3 +384,13 @@ def test_the_writer_can_use_its_own_model():
     assert len(writer.prompts["Writer"]) == 1 and rest.prompts["Writer"] == []
     assert len(rest.prompts["Reviewer"]) == 1 and len(rest.prompts["Checker"]) == 1
     assert writer.prompts["Reviewer"] == [] and writer.prompts["Checker"] == []
+
+
+def test_the_reviewer_can_use_its_own_model():
+    rest, reviewer = Script(), Script()
+    team = make_team(rest.model(), reviewer_model=reviewer.model())
+    result = asyncio.run(write_article(team, PLAN, Lane()))
+
+    assert result.warnings == []
+    assert len(reviewer.prompts["Reviewer"]) == 1 and rest.prompts["Reviewer"] == []
+    assert reviewer.prompts["Writer"] == [] and len(rest.prompts["Writer"]) == 1

@@ -37,6 +37,12 @@ RESULTS = ROOT / "results.jsonl"
 OUTPUTS = ROOT / "outputs"
 SYSTEM = "pydantic"
 
+PRICES = {
+    "gemini-3.5-flash-lite": (0.30, 2.50),
+    "gemini-4-neon": (3.00, 15.00),
+}
+"""Paid-tier dollars per million input and output tokens, thinking billed as output (2026-12-31)."""
+
 TOPICS = [
     "Idempotency keys for payment APIs",
     "Token bucket rate limiting",
@@ -101,6 +107,7 @@ def run(topics: list[str]) -> None:
         "commit": commit(),
         "model": os.getenv("MODEL", ""),
         "writer_model": os.getenv("WRITER_MODEL") or os.getenv("MODEL", ""),
+        "reviewer_model": os.getenv("REVIEWER_MODEL") or os.getenv("MODEL", ""),
     }
     for topic in topics:
         result, output, outline = run_topic(topic)
@@ -124,22 +131,39 @@ def mean(rows: list[dict], key: str) -> float:
     return sum(r[key] for r in rows) / len(rows)
 
 
+def cost(row: dict) -> float | None:
+    """Dollars for one post, from its usage per model, or None when a price is unknown."""
+    usage = row.get("usage_by_model")
+    if usage is None and row.get("writer_model", row["model"]) == row.get("reviewer_model", row["model"]):
+        usage = {row["model"]: row}
+    total = 0.0
+    for model, used in (usage or {}).items():
+        if model not in PRICES:
+            return None
+        price_in, price_out = PRICES[model]
+        total += used["input_tokens"] * price_in / 1e6 + used["output_tokens"] * price_out / 1e6
+    return total if usage else None
+
+
 def report(only_run: str | None = None) -> None:
     groups = defaultdict(list)
     for line in RESULTS.read_text().splitlines():
         row = json.loads(line)
         if only_run is None or row["run"] == only_run:
-            writer = row.get("writer_model") or row["model"] or "-"
-            groups[(row["run"], row["system"], row["commit"], writer)].append(row)
+            models = [row["model"], row.get("writer_model"), row.get("reviewer_model")]
+            label = "/".join(m.removeprefix("gemini-") for m in models if m) or "-"
+            groups[(row["run"], row["system"], row["commit"], label)].append(row)
     print(
-        f"\n{'run':24} {'system':12} {'commit':14} {'writer':22} {'ok':>5} {'req':>5} {'sec':>6} "
-        f"{'in tok':>8} {'out tok':>8}"
+        f"\n{'run':24} {'system':12} {'commit':14} {'model/writer/reviewer':40} {'ok':>5} "
+        f"{'req':>5} {'sec':>6} {'in tok':>8} {'out tok':>8} {'$/post':>8}"
     )
-    for (run_id, system, sha, writer), rows in groups.items():
+    for (run_id, system, sha, label), rows in groups.items():
+        costs = [cost(r) for r in rows]
+        price = f"{sum(costs) / len(costs):8.4f}" if None not in costs else f"{'-':>8}"
         print(
-            f"{run_id:24} {system:12} {sha:14} {writer:22} {sum(r['ok'] for r in rows):>2}/{len(rows):<2} "
+            f"{run_id:24} {system:12} {sha:14} {label:40} {sum(r['ok'] for r in rows):>2}/{len(rows):<2} "
             f"{mean(rows, 'requests'):5.1f} {mean(rows, 'seconds'):6.1f} "
-            f"{mean(rows, 'input_tokens'):8.0f} {mean(rows, 'output_tokens'):8.0f}"
+            f"{mean(rows, 'input_tokens'):8.0f} {mean(rows, 'output_tokens'):8.0f} {price}"
         )
 
 

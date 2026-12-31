@@ -70,7 +70,8 @@ CASE 5: anything else (a question about writing, a greeting).
 def model_name(variable: str = "MODEL") -> str:
     """A model from the environment, with Gemini names mapped to their provider.
 
-    WRITER_MODEL, when set, is the model that drafts the article; it falls back to MODEL.
+    WRITER_MODEL and REVIEWER_MODEL, when set, are the models that draft and review the
+    article; each falls back to MODEL.
     """
     name = os.getenv(variable) or os.getenv("MODEL", "gemini-flash-latest")
     if name == "test" or ":" in name:
@@ -146,11 +147,12 @@ def require_topic(topic: str) -> str:
     return topic
 
 
-def make_agent(model=None, writer_model=None) -> Agent[TurnDeps, str]:
+def make_agent(model=None, writer_model=None, reviewer_model=None) -> Agent[TurnDeps, str]:
     writer_model = writer_model or model or make_model(variable="WRITER_MODEL")
+    reviewer_model = reviewer_model or model or make_model(variable="REVIEWER_MODEL")
     model = model or make_model()
     planner = make_planner(model)
-    team = make_team(model, writer_model)
+    team = make_team(model, writer_model, reviewer_model)
 
     async def run_planner(ctx: RunContext[TurnDeps], prompt: str, lane: Lane) -> Outline:
         result = await traced_run(
